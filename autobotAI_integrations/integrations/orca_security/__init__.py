@@ -1,10 +1,18 @@
-from typing import Optional, Type, Union
+from typing import List, Optional, Type, Union
 
 import requests
 from pydantic import Field, field_validator
 
-from autobotAI_integrations import BaseSchema, BaseService, ConnectionInterfaces
-from autobotAI_integrations.models import IntegrationCategory, RestAPICreds
+from autobotAI_integrations import (
+    BaseSchema,
+    BaseService,
+    ConnectionInterfaces,
+    PayloadTask,
+    RestAPICreds,
+    SDKClient,
+    SDKCreds,
+)
+from autobotAI_integrations.models import IntegrationCategory
 
 ORCA_REGION_URLS = {
     "us": "https://api.orcasecurity.io",
@@ -51,13 +59,17 @@ class OrcaSecurityService(BaseService):
 
     def _test_integration(self) -> dict:
         try:
-            response = requests.get(
-                f"{self.integration.base_url}/api/query/alerts",
+            response = requests.post(
+                f"{self.integration.base_url}/api/serving-layer/query",
                 headers={
-                    "Authorization": f"Bearer {self.integration.api_token}",
+                    "Authorization": f"Token {self.integration.api_token}",
                     "Content-Type": "application/json",
+                    "Accept": "application/json",
                 },
-                params={"limit": 1},
+                json={
+                    "query": {"models": ["Alert"], "type": "object_set"},
+                    "limit": 1,
+                },
                 timeout=15,
             )
             if response.status_code == 200:
@@ -133,23 +145,58 @@ class OrcaSecurityService(BaseService):
 
     @classmethod
     def get_details(cls):
-        return {
-            "clients": [],
-            "supported_executor": "ecs",
-            "compliance_supported": False,
-            "supported_interfaces": cls.supported_connection_interfaces(),
-            "preview": True,
-        }
+        details = super().get_details()
+        details["supported_executor"] = "ecs"
+        details["compliance_supported"] = False
+        details["preview"] = True
+        return details
 
     @staticmethod
     def supported_connection_interfaces():
-        return [ConnectionInterfaces.REST_API]
+        return [
+            ConnectionInterfaces.REST_API,
+            ConnectionInterfaces.PYTHON_SDK,
+        ]
 
     def generate_rest_api_creds(self) -> RestAPICreds:
         return RestAPICreds(
             base_url=self.integration.base_url,
             headers={
-                "Authorization": f"Bearer {self.integration.api_token}",
+                "Authorization": f"Token {self.integration.api_token}",
                 "Content-Type": "application/json",
+                "Accept": "application/json",
             },
         )
+
+    def generate_python_sdk_creds(self) -> SDKCreds:
+        return SDKCreds(
+            envs={
+                "ORCA_API_TOKEN": self.integration.api_token,
+                "ORCA_BASE_URL": self.integration.base_url,
+            }
+        )
+
+    def build_python_exec_combinations_hook(
+        self, payload_task: PayloadTask, client_definitions: List[SDKClient]
+    ) -> list:
+        envs = payload_task.creds.envs or {}
+        api_token = envs.get("ORCA_API_TOKEN", "")
+        base_url = (envs.get("ORCA_BASE_URL") or "").rstrip("/")
+
+        session = requests.Session()
+        session.base_url = base_url
+        session.headers.update(
+            {
+                "Authorization": f"Token {api_token}",
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+            }
+        )
+
+        return [
+            {
+                "clients": {"orca_security": session},
+                "params": self.prepare_params(payload_task.params),
+                "context": payload_task.context,
+            }
+        ]

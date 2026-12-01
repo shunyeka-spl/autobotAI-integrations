@@ -1,52 +1,35 @@
-# Orca Security — REST API code executor
-# This integration uses the REST API interface to query the Orca Security CNAPP platform.
+# Orca Security — Python SDK / REST API code sample
 # Credentials (base_url + Authorization: Token header) are injected automatically via
-# generate_rest_api_creds(). Use context["params"] to pass arguments to your logic.
+# clients["orca_security"] (requests.Session) or generate_rest_api_creds().
 
 
 def executor(context):
     params = context.get("params", {})
+    client = (context.get("clients") or {}).get("orca_security")
 
     try:
-        # --- Alert fetch with optional severity + status filters ---
-        severity = params.get("severity", "")   # critical | high | medium | low | informational
-        status   = params.get("status", "")     # open | closed | in_progress | dismissed
+        limit = int(params.get("limit", 20))
+        payload = {
+            "query": {"models": ["Alert"], "type": "object_set"},
+            "limit": limit,
+        }
 
-        valid_severities = ["critical", "high", "medium", "low", "informational"]
-        valid_statuses   = ["open", "closed", "in_progress", "dismissed"]
+        if client is not None:
+            resp = client.post(
+                f"{client.base_url}/api/serving-layer/query",
+                json=payload,
+                timeout=20,
+            )
+            resp.raise_for_status()
+            return [resp.json()]
 
-        if severity and severity not in valid_severities:
-            return [{
-                "status": "error",
-                "error": f"Invalid severity: '{severity}'. Must be one of: {', '.join(valid_severities)}."
-            }]
-
-        if status and status not in valid_statuses:
-            return [{
-                "status": "error",
-                "error": f"Invalid status: '{status}'. Must be one of: {', '.join(valid_statuses)}."
-            }]
-
-        # Build query parameters — only include non-empty filters
-        query_params = {"limit": params.get("limit", 20)}
-
-        if severity:
-            query_params["severity"] = severity
-        if status:
-            query_params["status"] = status
-
-        # The REST executor automatically attaches base_url and Authorization header.
+        # Fallback descriptor for REST API executor
         return [
             {
-                "status":       "ok",
-                "endpoint":     "/api/query/alerts",
-                "method":       "GET",
-                "query_params": query_params,
-                "note": (
-                    "Pass 'severity' (critical/high/medium/low/informational) and/or "
-                    "'status' (open/closed/in_progress/dismissed) as params to filter results. "
-                    "Use 'limit' for page size (default 20, max 10000)."
-                ),
+                "status": "ok",
+                "endpoint": "/api/serving-layer/query",
+                "method": "POST",
+                "body": payload,
             }
         ]
 

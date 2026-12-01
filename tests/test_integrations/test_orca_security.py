@@ -37,6 +37,7 @@ EXPECTED_ORCA_TAGS = {"Alerts", "Assets", "Vulnerabilities", "Compliance"}
 
 # All operationIds we expect — one per endpoint
 EXPECTED_OPERATION_IDS = {
+    "queryServingLayer",
     "listAlerts",
     "getAlert",
     "updateAlert",
@@ -158,18 +159,22 @@ class TestOrcaSecurityOffline:
     # Interfaces & details
     # ------------------------------------------------------------------
     def test_supported_interfaces(self):
-        """Must only expose REST_API — no Steampipe plugin exists for Orca."""
+        """Must expose REST_API and PYTHON_SDK."""
         interfaces = OrcaSecurityService.supported_connection_interfaces()
-        assert interfaces == [ConnectionInterfaces.REST_API]
+        assert interfaces == [
+            ConnectionInterfaces.REST_API,
+            ConnectionInterfaces.PYTHON_SDK,
+        ]
 
     def test_get_details_flags(self):
-        """compliance_supported must be False and preview must be True."""
+        """compliance_supported must be False, preview True, and client registered."""
         details = OrcaSecurityService.get_details()
         assert details["compliance_supported"] is False, (
             "No compliance.json or Steampipe plugin — compliance_supported must be False"
         )
         assert details["preview"] is True
         assert details["supported_executor"] == "ecs"
+        assert any(c.get("name") == "orca_security" for c in details["clients"])
 
     # ------------------------------------------------------------------
     # REST API creds
@@ -186,9 +191,8 @@ class TestOrcaSecurityOffline:
         service = integration_service_factory.get_service(None, d)
         creds = service.generate_rest_api_creds()
         assert creds.base_url == "https://app.eu.orcasecurity.io"
-        # Orca uses "Bearer <value>"
-        assert creds.headers.get("Authorization") == "Bearer my-orca-token", (
-            "Orca Security requires 'Bearer <value>' header"
+        assert creds.headers.get("Authorization") == "Token my-orca-token", (
+            "Orca Security requires 'Token <value>' header"
         )
         assert creds.headers.get("Content-Type") == "application/json"
 
@@ -201,9 +205,57 @@ class TestOrcaSecurityOffline:
         service = integration_service_factory.get_service(None, d)
         creds = service.generate_rest_api_creds()
         auth = creds.headers.get("Authorization", "")
-        assert auth.startswith("Bearer "), (
-            f"Expected 'Bearer abc123' but got '{auth}'"
+        assert auth.startswith("Token "), (
+            f"Expected 'Token abc123' but got '{auth}'"
         )
+
+    def test_generate_python_sdk_creds_and_client(self, sample_integration_dict):
+        """PYTHON_SDK must inject an authenticated requests.Session client."""
+        from types import SimpleNamespace
+
+        d = sample_integration_dict(
+            "orca_security",
+            {"api_token": "sdk-token", "base_url": "https://app.in.orcasecurity.io"},
+        )
+        service = integration_service_factory.get_service(None, d)
+        sdk_creds = service.generate_python_sdk_creds()
+        assert sdk_creds.envs["ORCA_API_TOKEN"] == "sdk-token"
+        assert sdk_creds.envs["ORCA_BASE_URL"] == "https://app.in.orcasecurity.io"
+
+        task = SimpleNamespace(creds=sdk_creds, params=[], context={})
+        combos = service.build_python_exec_combinations_hook(task, [])
+        assert len(combos) == 1
+        client = combos[0]["clients"]["orca_security"]
+        assert client.base_url == "https://app.in.orcasecurity.io"
+        assert client.headers["Authorization"] == "Token sdk-token"
+
+    def test_test_integration_uses_serving_layer_and_token_auth(
+        self, monkeypatch, sample_integration_dict
+    ):
+        """_test_integration() must POST /api/serving-layer/query with Token auth."""
+        captured = {}
+
+        class DummyResponse:
+            status_code = 200
+            text = "{}"
+
+        def fake_post(url, headers=None, json=None, timeout=None):
+            captured["url"] = url
+            captured["headers"] = headers
+            captured["json"] = json
+            return DummyResponse()
+
+        monkeypatch.setattr("requests.post", fake_post)
+        d = sample_integration_dict(
+            "orca_security",
+            {"api_token": "live-tok", "base_url": "https://app.in.orcasecurity.io"},
+        )
+        service = integration_service_factory.get_service(None, d)
+        result = service._test_integration()
+        assert result == {"success": True}
+        assert captured["url"] == "https://app.in.orcasecurity.io/api/serving-layer/query"
+        assert captured["headers"]["Authorization"] == "Token live-tok"
+        assert captured["json"]["query"]["models"] == ["Alert"]
 
     # ------------------------------------------------------------------
     # open_api.json spec
@@ -230,16 +282,17 @@ class TestOrcaSecurityOffline:
             "Server URL must be '{base_url}' to support multi-region tenants"
         )
 
-    def test_open_api_security_scheme_is_bearer(self):
-        """Security scheme must use http Bearer — Orca's actual auth scheme."""
+    def test_open_api_security_scheme_is_token(self):
+        """Security scheme must use Authorization: Token <api_token>."""
         import autobotAI_integrations.integrations.orca_security as pkg
         spec_path = Path(pkg.__file__).parent / "open_api.json"
         spec = json.loads(spec_path.read_text())
         schemes = spec["components"]["securitySchemes"]
         assert "TokenAuth" in schemes
         token_scheme = schemes["TokenAuth"]
-        assert token_scheme["type"] == "http"
-        assert token_scheme["scheme"] == "bearer"
+        assert token_scheme["type"] == "apiKey"
+        assert token_scheme["in"] == "header"
+        assert token_scheme["name"] == "Authorization"
 
     def test_open_api_covers_all_expected_tags(self):
         """open_api.json must have all expected top-level tags."""
@@ -278,7 +331,7 @@ class TestOrcaSecurityOffline:
             for method, op in path_item.items()
             if method in ("put", "post", "patch") and isinstance(op, dict)
         }
-        expected_writes = {"updateAlert", "addAlertComment", "verifyAlert", "scanAsset"}
+        expected_writes = {"queryServingLayer", "updateAlert", "addAlertComment", "verifyAlert", "scanAsset"}
         missing = expected_writes - write_ops
         assert not missing, f"Missing write operationIds: {missing}"
 
@@ -286,10 +339,10 @@ class TestOrcaSecurityOffline:
     # Actions generation (parser round-trip)
     # ------------------------------------------------------------------
     def test_rest_actions_count(self):
-        """Parser must produce exactly 10 actions from open_api.json."""
+        """Parser must produce exactly 11 actions from open_api.json."""
         actions = OrcaSecurityService.get_all_rest_api_actions()
-        assert len(actions) == 10, (
-            f"Expected 10 REST actions, got {len(actions)}: {[a.name for a in actions]}"
+        assert len(actions) == 11, (
+            f"Expected 11 REST actions, got {len(actions)}: {[a.name for a in actions]}"
         )
 
     def test_rest_actions_have_names(self):

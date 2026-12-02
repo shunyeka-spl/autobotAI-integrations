@@ -119,6 +119,19 @@ class TestRestApiProcessor(unittest.TestCase):
     def test_without_blocking_the_request_goes_through(self):
         self.assertEqual(BaseService.rest_api_processor(None, url=self.url), {"ok": True})
 
+    def test_a_malformed_url_still_returns_a_client_error(self):
+        # requests' URL errors subclass ValueError; they must keep reaching the
+        # RequestException handler, blocked or not.
+        for block in (False, True):
+            result = BaseService.rest_api_processor(None, url="no-scheme.example/x", block_internal=block)
+            self.assertIn("Request failed", result["abAI-client-error"], block)
+
+    def test_the_guarded_session_is_closed(self):
+        with mock.patch.object(url_guard.requests.Session, "close") as close,                 mock.patch.object(url_guard, "is_public_address", return_value=True):
+            result = BaseService.rest_api_processor(None, url=self.url, block_internal=True)
+        self.assertEqual(result, {"ok": True})
+        close.assert_called_once()
+
 
 class TestExecuteRestApiTask(unittest.TestCase):
     """The connection type on the task decides; agent-based tasks run on the

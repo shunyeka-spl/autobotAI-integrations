@@ -43,6 +43,11 @@ from autobotAI_integrations.utils import (
     get_restapi_validated_params,
 )
 from autobotAI_integrations.utils.security_measures import SecurityError
+from autobotAI_integrations.utils.url_guard import (
+    InternalURLError,
+    internal_urls_allowed,
+    public_session,
+)
 
 
 
@@ -840,22 +845,26 @@ def executor(context):
                 logger.info("Both JSON and form data provided - using JSON data only")
                 form_data = None
 
+            session = None
             send = requests.request
             if block_internal:
-                from autobotAI_integrations.utils.url_guard import public_session
-
-                send = public_session().request
-            response = send(
-                method=method,
-                url=url,
-                headers=headers if headers else None,
-                params=params if params else None,
-                json=json_data if json_data else None,
-                data=form_data if form_data else None,
-                timeout=timeout,
-                verify=verify_ssl,
-                auth=auth if auth else None,
-            )
+                session = public_session()
+                send = session.request
+            try:
+                response = send(
+                    method=method,
+                    url=url,
+                    headers=headers if headers else None,
+                    params=params if params else None,
+                    json=json_data if json_data else None,
+                    data=form_data if form_data else None,
+                    timeout=timeout,
+                    verify=verify_ssl,
+                    auth=auth if auth else None,
+                )
+            finally:
+                if session is not None:
+                    session.close()
 
             logger.info(f"Response Status Code: {response.status_code}")
             logger.debug(f"Response Text: {response.text}")
@@ -914,11 +923,7 @@ def executor(context):
                         "text": response.text,
                     }
 
-        except ValueError as e:
-            from autobotAI_integrations.utils.url_guard import InternalURLError
-
-            if not isinstance(e, InternalURLError):
-                raise
+        except InternalURLError as e:
             logger.error("Refused request to an internal address: %s", url)
             return {"abAI-client-error": str(e)}
 
@@ -943,7 +948,6 @@ def executor(context):
 
     def execute_rest_api_task(self, payload_task: PayloadTask):
         from urllib.parse import urlparse
-        from autobotAI_integrations.utils.url_guard import internal_urls_allowed
         logger.info("Running Rest API Task")
         results = []
         errors = []

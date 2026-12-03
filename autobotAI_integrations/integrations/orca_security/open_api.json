@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "Orca Security API",
-    "description": "Orca Security agentless CNAPP REST API. Covers Alerts, Assets, Vulnerabilities, Compliance, and Asset Scanning across multi-cloud environments (AWS, Azure, GCP, Oracle Cloud, Alibaba Cloud).\n\n**Authentication:** `Authorization: Bearer <api_token>`\n\nGenerate your API token from the Orca dashboard: Settings → Integrations → API Tokens → Add API Token. Assign at least the Viewer role for read-only access.\n\n**Base URL is region-specific:**\n- US: `https://api.orcasecurity.io`\n- EU: `https://app.eu.orcasecurity.io`\n- AU: `https://app.au.orcasecurity.io`\n- IN: `https://app.in.orcasecurity.io`\n- IL: `https://app.il.orcasecurity.io`",
+    "description": "Orca Security agentless CNAPP REST API. Covers Alerts, Assets, Vulnerabilities, Compliance, and Asset Scanning across multi-cloud environments (AWS, Azure, GCP, Oracle Cloud, Alibaba Cloud).\n\n**Authentication:** `Authorization: Token <api_token>`\n\nGenerate your API token from the Orca dashboard: Settings → Integrations → API Tokens → Add API Token. Assign at least the Viewer role for read-only access.\n\n**Base URL is region-specific:**\n- US: `https://api.orcasecurity.io`\n- EU: `https://app.eu.orcasecurity.io`\n- AU: `https://app.au.orcasecurity.io`\n- IN: `https://app.in.orcasecurity.io`\n- IL: `https://app.il.orcasecurity.io`",
     "version": "1.0.0",
     "contact": {
       "name": "Orca Security Docs",
@@ -27,9 +27,10 @@
   "components": {
     "securitySchemes": {
       "TokenAuth": {
-        "type": "http",
-        "scheme": "bearer",
-        "description": "API token in the format: `Bearer <your_api_token>`. Generated from Settings → Integrations → API Tokens."
+        "type": "apiKey",
+        "in": "header",
+        "name": "Authorization",
+        "description": "API token in the format: `Token <your_api_token>`. Generated from Settings → Integrations → API Tokens."
       }
     },
     "parameters": {
@@ -65,6 +66,51 @@
     { "name": "Compliance", "description": "Query compliance framework status and coverage (CIS, SOC2, PCI-DSS, NIST, GDPR, HIPAA)." }
   ],
   "paths": {
+    "/api/serving-layer/query": {
+      "post": {
+        "tags": ["Alerts"],
+        "operationId": "queryServingLayer",
+        "summary": "Query Serving Layer (Sonar)",
+        "description": "Query Alerts, Assets, or other Sonar models via Orca's Serving Layer API. Replaces the deprecated GET /api/query/alerts endpoint.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["query"],
+                "properties": {
+                  "query": {
+                    "type": "object",
+                    "description": "Sonar object_set query, e.g. {\"models\": [\"Alert\"], \"type\": \"object_set\"}."
+                  },
+                  "limit": {
+                    "type": "integer",
+                    "default": 20,
+                    "description": "Maximum number of results to return."
+                  },
+                  "start_at_index": {
+                    "type": "integer",
+                    "default": 0,
+                    "description": "Pagination offset."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Serving Layer query results",
+            "content": {
+              "application/json": {
+                "schema": { "type": "object" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/query/alerts": {
       "get": {
         "tags": ["Alerts"],

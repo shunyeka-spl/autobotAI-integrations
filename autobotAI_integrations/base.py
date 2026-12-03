@@ -824,7 +824,10 @@ def executor(context):
         auth: Optional[Tuple[str, str]] = None,
         timeout: int = 30,
         verify_ssl: bool = True,
+        block_internal: bool = False,
     ) -> Union[Dict[str, Any], List[Dict[str, Any]]]:
+        """``block_internal`` refuses internal and local addresses (see
+        utils/url_guard.py), redirects included."""
         logger.info(f"Making {method} request to {url}")
         logger.debug(
             f"Headers: {headers}, Params: {params}, JSON: {json_data}, Form Data: {form_data}"
@@ -837,7 +840,12 @@ def executor(context):
                 logger.info("Both JSON and form data provided - using JSON data only")
                 form_data = None
 
-            response = requests.request(
+            send = requests.request
+            if block_internal:
+                from autobotAI_integrations.utils.url_guard import public_session
+
+                send = public_session().request
+            response = send(
                 method=method,
                 url=url,
                 headers=headers if headers else None,
@@ -906,6 +914,14 @@ def executor(context):
                         "text": response.text,
                     }
 
+        except ValueError as e:
+            from autobotAI_integrations.utils.url_guard import InternalURLError
+
+            if not isinstance(e, InternalURLError):
+                raise
+            logger.error("Refused request to an internal address: %s", url)
+            return {"abAI-client-error": str(e)}
+
         except requests.exceptions.Timeout:
             logger.error("Request timed out")
             return {"abAI-client-error": "Request timed out"}
@@ -927,6 +943,7 @@ def executor(context):
 
     def execute_rest_api_task(self, payload_task: PayloadTask):
         from urllib.parse import urlparse
+        from autobotAI_integrations.utils.url_guard import internal_urls_allowed
         logger.info("Running Rest API Task")
         results = []
         errors = []
@@ -974,6 +991,9 @@ def executor(context):
                 timeout=params.get("timeout") or 30,
                 verify_ssl=payload_task.creds.verify_ssl,
                 auth=payload_task.creds.auth,
+                block_internal=not internal_urls_allowed(
+                    getattr(payload_task.context.integration, "connection_type", None)
+                ),
             )
             logger.debug(f"Response: {response}")
 

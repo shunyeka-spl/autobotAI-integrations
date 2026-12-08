@@ -8,8 +8,6 @@ from autobotAI_integrations import (
     PayloadTask,
     AIBaseService,
 )
-import importlib
-
 import requests
 
 from autobotAI_integrations.models import (
@@ -21,6 +19,51 @@ from autobotAI_integrations.models import (
     SDKClient,
     SDKCreds,
 )
+
+
+class OllamaClient:
+    """Talks to a customer-hosted Ollama server over its HTTP API.
+
+    The image must not install the PyPI package named ollama. That package is
+    the server project's client, and scanners apply Ollama server CVEs to it
+    because the names match.
+    """
+
+    def __init__(self, host, timeout=None):
+        self.host = str(host or "").rstrip("/")
+        self.timeout = _timeout_seconds(timeout)
+
+    def list(self):
+        return self._request("get", "/api/tags")
+
+    def chat(self, model, messages, stream=False, **options):
+        body = {"model": model, "messages": messages, "stream": stream}
+        body.update(options)
+        return self._request("post", "/api/chat", body)
+
+    def generate(self, model, prompt, stream=False, **options):
+        body = {"model": model, "prompt": prompt, "stream": stream}
+        body.update(options)
+        return self._request("post", "/api/generate", body)
+
+    def _request(self, method, path, body=None):
+        response = requests.request(
+            method,
+            f"{self.host}{path}",
+            json=body,
+            timeout=self.timeout,
+        )
+        response.raise_for_status()
+        return response.json()
+
+
+def _timeout_seconds(value):
+    if value is None or value == "":
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
 
 
 class OllamaIntegration(BaseSchema):
@@ -106,9 +149,7 @@ class OllamaService(AIBaseService):
 
     def get_integration_specific_details(self) -> dict:
         try:
-            # TODO: Fetch through API
-            import ollama
-            client = ollama.Client(self.integration.base_url)
+            client = OllamaClient(self.integration.base_url, self.integration.timeout)
             models = [model.get("model") for model in client.list()["models"]]
             return {
                 "integration_id": self.integration.accountId,
@@ -212,12 +253,13 @@ def executor(context):
     def build_python_exec_combinations_hook(
         self, payload_task: PayloadTask, client_definitions: List[SDKClient]
     ) -> list:
-        ollama = importlib.import_module(
-            client_definitions[0].import_library_names[0], package=None
-        )
         return [
             {
-                "clients": {"ollama": ollama.Client(host=self.integration.base_url)},
+                "clients": {
+                    "ollama": OllamaClient(
+                        self.integration.base_url, self.integration.timeout
+                    )
+                },
                 "params": self.prepare_params(payload_task.params),
                 "context": payload_task.context,
             }

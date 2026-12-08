@@ -25,7 +25,8 @@ dependencies = [
     "jira>=3.10.5",
     "jmespath>=1.0.1",
     "oauthlib>=3.3.1",
-    "ollama>=0.6.2",
+    # Do not depend on the PyPI package "ollama". Scanners apply Ollama server
+    # CVEs to it by name. The integration calls the server HTTP API.
     # pydantic-ai-slim 2.59's OpenAI extra requires openai>=3.26.
     "openai>=3.26.0,<4",
     "opensearch-py>=3.2.0",
@@ -91,7 +92,6 @@ full = [
     # pydantic-ai-slim 2.59's OpenAI extra requires openai>=3.26.
     "openai>=3.26.0,<4",
     "slack-sdk>=3.42.0",
-    "ollama>=0.6.2",
     "jira>=3.10.5",
     "pydantic-ai-slim[bedrock,openai,mcp]>=2.59.0",
     "llama-index>=0.14.18",

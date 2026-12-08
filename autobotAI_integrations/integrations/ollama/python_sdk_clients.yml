@@ -1,6 +1,2 @@
 - name: ollama
-  doc_url: http://github.com/ollama/ollama-python
-  import_library_names:
-    - ollama
-  pip_package_names:
-    - ollama
+  doc_url: https://github.com/ollama/ollama/blob/main/docs/api.md

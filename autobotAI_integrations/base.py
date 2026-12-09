@@ -995,9 +995,7 @@ def executor(context):
                 timeout=params.get("timeout") or 30,
                 verify_ssl=payload_task.creds.verify_ssl,
                 auth=payload_task.creds.auth,
-                block_internal=not internal_urls_allowed(
-                    getattr(payload_task.context.integration, "connection_type", None)
-                ),
+                block_internal=not internal_urls_allowed(),
             )
             logger.debug(f"Response: {response}")
 

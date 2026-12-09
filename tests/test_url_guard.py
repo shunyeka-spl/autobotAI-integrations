@@ -55,17 +55,18 @@ class TestIsPublicAddress(unittest.TestCase):
 
 
 class TestInternalUrlsAllowed(unittest.TestCase):
-    def test_only_agent_based_integrations_may_reach_internal_urls(self):
+    def test_blocked_unless_the_process_opts_out(self):
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop(url_guard.ALLOW_ENV, None)
-            self.assertTrue(url_guard.internal_urls_allowed(ConnectionTypes.AGENT.value))
-            self.assertTrue(url_guard.internal_urls_allowed(ConnectionTypes.AGENT))
-            self.assertFalse(url_guard.internal_urls_allowed(ConnectionTypes.DIRECT.value))
-            self.assertFalse(url_guard.internal_urls_allowed(None))
+            self.assertFalse(url_guard.internal_urls_allowed())
+        for value in ("false", "", "yes", "1"):
+            with mock.patch.dict(os.environ, {url_guard.ALLOW_ENV: value}):
+                self.assertFalse(url_guard.internal_urls_allowed(), value)
 
-    def test_self_hosted_opt_out(self):
-        with mock.patch.dict(os.environ, {url_guard.ALLOW_ENV: "true"}):
-            self.assertTrue(url_guard.internal_urls_allowed(ConnectionTypes.DIRECT.value))
+    def test_agent_or_self_hosted_opt_out(self):
+        for value in ("true", "TRUE", " true "):
+            with mock.patch.dict(os.environ, {url_guard.ALLOW_ENV: value}):
+                self.assertTrue(url_guard.internal_urls_allowed(), value)
 
 
 class TestPublicSession(unittest.TestCase):
@@ -134,10 +135,10 @@ class TestRestApiProcessor(unittest.TestCase):
 
 
 class TestExecuteRestApiTask(unittest.TestCase):
-    """The connection type on the task decides; agent-based tasks run on the
-    customer's own agent, so their internal URLs still work."""
+    """The process decides, never the task: an AGENT task that core routed to
+    autobotAI's cloud (behind a DIRECT first integration) is still blocked."""
 
-    def _run(self, connection_type):
+    def _run(self, connection_type, allow_env=None):
         task = mock.MagicMock()
         task.creds.base_url = "http://10.0.0.5"
         task.creds.request_body_type = "json"
@@ -149,14 +150,20 @@ class TestExecuteRestApiTask(unittest.TestCase):
         service.rest_api_processor.return_value = {"ok": True}
         with mock.patch("autobotAI_integrations.base.get_restapi_validated_params", return_value={}),                 mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop(url_guard.ALLOW_ENV, None)
+            if allow_env is not None:
+                os.environ[url_guard.ALLOW_ENV] = allow_env
             BaseService.execute_rest_api_task(service, task)
         return service.rest_api_processor.call_args.kwargs["block_internal"]
 
     def test_direct_tasks_block_internal_urls(self):
         self.assertTrue(self._run(ConnectionTypes.DIRECT.value))
 
-    def test_agent_tasks_do_not(self):
-        self.assertFalse(self._run(ConnectionTypes.AGENT.value))
+    def test_agent_tasks_in_autobotai_cloud_are_blocked_too(self):
+        self.assertTrue(self._run(ConnectionTypes.AGENT.value))
+
+    def test_on_the_customers_agent_nothing_is_blocked(self):
+        for connection_type in (ConnectionTypes.AGENT.value, ConnectionTypes.DIRECT.value):
+            self.assertFalse(self._run(connection_type, allow_env="true"), connection_type)
 
 
 if __name__ == "__main__":

@@ -3,17 +3,17 @@
 A DIRECT integration's REST calls and the HTTP node run inside autobotAI's
 own network, where loopback, link-local and private addresses lead to
 autobotAI's services: the Lambda runtime API on 127.0.0.1:9001, the VPC,
-cloud metadata endpoints. An AGENT integration runs on the customer's own
-agent, in their network, where internal URLs are what they want to reach,
-so those are never refused.
+cloud metadata endpoints. The customer's own agent runs in their network,
+where internal URLs are what they want to reach; the agent process sets
+AUTOBOTAI_ALLOW_INTERNAL_URLS=true (see internal_urls_allowed).
 
 The check runs on the socket's actual peer address right after it
 connects, for every connection the request opens (redirects included). A
 hostname that resolves to a public address when checked and to an internal
 one when used (DNS rebinding) is refused as well.
 
-A self-hosted deployment whose DIRECT integrations must reach its own
-internal hosts sets AUTOBOTAI_ALLOW_INTERNAL_URLS=true.
+A self-hosted deployment whose integrations must reach its own internal
+hosts sets AUTOBOTAI_ALLOW_INTERNAL_URLS=true as well.
 """
 import ipaddress
 import os
@@ -23,8 +23,6 @@ from requests.adapters import HTTPAdapter
 from urllib3 import PoolManager
 from urllib3.connection import HTTPConnection, HTTPSConnection
 from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
-
-from autobotAI_integrations.integration_schema import ConnectionTypes
 
 ALLOW_ENV = "AUTOBOTAI_ALLOW_INTERNAL_URLS"
 
@@ -48,11 +46,16 @@ def is_public_address(address) -> bool:
     return ip.is_global and not ip.is_multicast
 
 
-def internal_urls_allowed(connection_type=None) -> bool:
-    """True when this task may reach internal addresses."""
-    value = getattr(connection_type, "value", connection_type)
-    if value == ConnectionTypes.AGENT.value:
-        return True
+def internal_urls_allowed() -> bool:
+    """True when the process running the task may reach internal addresses.
+
+    Decided by where the code runs, never by the task. A task's integration
+    may say AGENT while the task runs in autobotAI's cloud (core routes a
+    job by its first integration only), so the connection type is no proof
+    of being on the customer's agent. Only the process itself can say: the
+    customer's agent and a self-hosted deployment set
+    AUTOBOTAI_ALLOW_INTERNAL_URLS=true; everywhere else the check is on.
+    """
     return os.environ.get(ALLOW_ENV, "false").strip().lower() == "true"
 
 

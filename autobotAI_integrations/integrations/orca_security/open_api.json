@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "Orca Security API",
-    "description": "Orca Security agentless CNAPP REST API. Covers Alerts, Assets, Vulnerabilities, Compliance, and Asset Scanning across multi-cloud environments (AWS, Azure, GCP, Oracle Cloud, Alibaba Cloud).\n\n**Authentication:** `Authorization: Token <api_token>`\n\nGenerate your API token from the Orca dashboard: Settings → Integrations → API Tokens → Add API Token. Assign at least the Viewer role for read-only access.\n\n**Base URL is region-specific:**\n- US: `https://api.orcasecurity.io`\n- EU: `https://eu.app.orcasecurity.io`\n- AU: `https://au.app.orcasecurity.io`\n- IN: `https://in.app.orcasecurity.io`\n- IL: `https://app.il.orcasecurity.io`",
+    "description": "Orca Security agentless CNAPP REST API. Covers Alerts, Assets, Vulnerabilities, Compliance, and Asset Scanning across multi-cloud environments (AWS, Azure, GCP, Oracle Cloud, Alibaba Cloud).\n\n**Authentication:** `Authorization: Token <api_token>`\n\nGenerate your API token from the Orca dashboard: Settings → Integrations → API Tokens → Add API Token. Assign at least the Viewer role for read-only access.\n\n**Base URL is region-specific:**\n- US: `https://api.orcasecurity.io`\n- EU: `https://api.eu.orcasecurity.io`\n- AU: `https://api.au.orcasecurity.io`\n- IN: `https://api.in.orcasecurity.io`\n- IL: `https://api.il.orcasecurity.io`",
     "version": "1.0.0",
     "contact": {
       "name": "Orca Security Docs",

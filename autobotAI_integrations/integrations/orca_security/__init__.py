@@ -16,10 +16,10 @@ from autobotAI_integrations.models import IntegrationCategory
 
 ORCA_REGION_URLS = {
     "us": "https://api.orcasecurity.io",
-    "eu": "https://eu.app.orcasecurity.io",
-    "au": "https://au.app.orcasecurity.io",
-    "in": "https://in.app.orcasecurity.io",
-    "il": "https://app.il.orcasecurity.io",
+    "eu": "https://api.eu.orcasecurity.io",
+    "au": "https://api.au.orcasecurity.io",
+    "in": "https://api.in.orcasecurity.io",
+    "il": "https://api.il.orcasecurity.io",
 }
 
 
@@ -137,12 +137,12 @@ class OrcaSecurityService(BaseService):
                     "label": "Base URL",
                     "placeholder": "https://api.orcasecurity.io",
                     "description": (
-                        "Enter your Orca Security tenant URL "
+                        "Enter your Orca Security API base URL "
                         "(e.g. https://api.orcasecurity.io for US, "
-                        "https://in.app.orcasecurity.io for India, "
-                        "https://eu.app.orcasecurity.io for Europe, "
-                        "https://au.app.orcasecurity.io for Australia, "
-                        "https://app.il.orcasecurity.io for Israel)."
+                        "https://api.in.orcasecurity.io for India, "
+                        "https://api.eu.orcasecurity.io for Europe, "
+                        "https://api.au.orcasecurity.io for Australia, "
+                        "https://api.il.orcasecurity.io for Israel)."
                     ),
                     "required": True,
                 },

@@ -16,10 +16,10 @@ from autobotAI_integrations.models import IntegrationCategory
 
 ORCA_REGION_URLS = {
     "us": "https://api.orcasecurity.io",
-    "eu": "https://app.eu.orcasecurity.io",
-    "au": "https://app.au.orcasecurity.io",
-    "in": "https://app.in.orcasecurity.io",
-    "il": "https://app.il.orcasecurity.io",
+    "eu": "https://api.eu.orcasecurity.io",
+    "au": "https://api.au.orcasecurity.io",
+    "in": "https://api.in.orcasecurity.io",
+    "il": "https://api.il.orcasecurity.io",
 }
 
 
@@ -129,10 +129,10 @@ class OrcaSecurityService(BaseService):
                     ),
                     "options": [
                         {"label": "US (api.orcasecurity.io)", "value": "https://api.orcasecurity.io"},
-                        {"label": "Europe (app.eu.orcasecurity.io)", "value": "https://app.eu.orcasecurity.io"},
-                        {"label": "Australia (app.au.orcasecurity.io)", "value": "https://app.au.orcasecurity.io"},
-                        {"label": "India (app.in.orcasecurity.io)", "value": "https://app.in.orcasecurity.io"},
-                        {"label": "Israel (app.il.orcasecurity.io)", "value": "https://app.il.orcasecurity.io"},
+                        {"label": "Europe (api.eu.orcasecurity.io)", "value": "https://api.eu.orcasecurity.io"},
+                        {"label": "Australia (api.au.orcasecurity.io)", "value": "https://api.au.orcasecurity.io"},
+                        {"label": "India (api.in.orcasecurity.io)", "value": "https://api.in.orcasecurity.io"},
+                        {"label": "Israel (api.il.orcasecurity.io)", "value": "https://api.il.orcasecurity.io"},
                     ],
                     "required": True,
                 },

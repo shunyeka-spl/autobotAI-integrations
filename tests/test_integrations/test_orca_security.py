@@ -86,7 +86,7 @@ class TestOrcaSecurityOffline:
             "orca_security",
             {
                 "api_token": "super-secret-token",
-                "base_url": "https://app.eu.orcasecurity.io",
+                "base_url": "https://api.eu.orcasecurity.io",
             },
         )
         integration = OrcaSecurityIntegration(**d)
@@ -146,10 +146,10 @@ class TestOrcaSecurityOffline:
         option_values = {o["value"] for o in url_field["options"]}
         expected_regions = {
             "https://api.orcasecurity.io",
-            "https://app.eu.orcasecurity.io",
-            "https://app.au.orcasecurity.io",
-            "https://app.in.orcasecurity.io",
-            "https://app.il.orcasecurity.io",
+            "https://api.eu.orcasecurity.io",
+            "https://api.au.orcasecurity.io",
+            "https://api.in.orcasecurity.io",
+            "https://api.il.orcasecurity.io",
         }
         assert expected_regions == option_values, (
             f"Missing region options: {expected_regions - option_values}"
@@ -185,12 +185,12 @@ class TestOrcaSecurityOffline:
             "orca_security",
             {
                 "api_token": "my-orca-token",
-                "base_url": "https://app.eu.orcasecurity.io",
+                "base_url": "https://api.eu.orcasecurity.io",
             },
         )
         service = integration_service_factory.get_service(None, d)
         creds = service.generate_rest_api_creds()
-        assert creds.base_url == "https://app.eu.orcasecurity.io"
+        assert creds.base_url == "https://api.eu.orcasecurity.io"
         assert creds.headers.get("Authorization") == "Token my-orca-token", (
             "Orca Security requires 'Token <value>' header"
         )
@@ -215,18 +215,18 @@ class TestOrcaSecurityOffline:
 
         d = sample_integration_dict(
             "orca_security",
-            {"api_token": "sdk-token", "base_url": "https://app.in.orcasecurity.io"},
+            {"api_token": "sdk-token", "base_url": "https://api.in.orcasecurity.io"},
         )
         service = integration_service_factory.get_service(None, d)
         sdk_creds = service.generate_python_sdk_creds()
         assert sdk_creds.envs["ORCA_API_TOKEN"] == "sdk-token"
-        assert sdk_creds.envs["ORCA_BASE_URL"] == "https://app.in.orcasecurity.io"
+        assert sdk_creds.envs["ORCA_BASE_URL"] == "https://api.in.orcasecurity.io"
 
         task = SimpleNamespace(creds=sdk_creds, params=[], context={})
         combos = service.build_python_exec_combinations_hook(task, [])
         assert len(combos) == 1
         client = combos[0]["clients"]["orca_security"]
-        assert client.base_url == "https://app.in.orcasecurity.io"
+        assert client.base_url == "https://api.in.orcasecurity.io"
         assert client.headers["Authorization"] == "Token sdk-token"
 
     def test_test_integration_uses_serving_layer_and_token_auth(
@@ -248,12 +248,12 @@ class TestOrcaSecurityOffline:
         monkeypatch.setattr("requests.post", fake_post)
         d = sample_integration_dict(
             "orca_security",
-            {"api_token": "live-tok", "base_url": "https://app.in.orcasecurity.io"},
+            {"api_token": "live-tok", "base_url": "https://api.in.orcasecurity.io"},
         )
         service = integration_service_factory.get_service(None, d)
         result = service._test_integration()
         assert result == {"success": True}
-        assert captured["url"] == "https://app.in.orcasecurity.io/api/serving-layer/query"
+        assert captured["url"] == "https://api.in.orcasecurity.io/api/serving-layer/query"
         assert captured["headers"]["Authorization"] == "Token live-tok"
         assert captured["json"]["query"]["models"] == ["Alert"]
 

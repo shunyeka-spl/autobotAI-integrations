@@ -16,9 +16,9 @@ from autobotAI_integrations.models import IntegrationCategory
 
 ORCA_REGION_URLS = {
     "us": "https://api.orcasecurity.io",
-    "eu": "https://app.eu.orcasecurity.io",
-    "au": "https://app.au.orcasecurity.io",
-    "in": "https://app.in.orcasecurity.io",
+    "eu": "https://eu.app.orcasecurity.io",
+    "au": "https://au.app.orcasecurity.io",
+    "in": "https://in.app.orcasecurity.io",
     "il": "https://app.il.orcasecurity.io",
 }
 
@@ -47,7 +47,10 @@ class OrcaSecurityIntegration(BaseSchema):
                 "base_url is required. Enter your Orca Security tenant URL "
                 "(e.g. https://api.orcasecurity.io for US)."
             )
-        return v.strip().rstrip("/")
+        v = v.strip().rstrip("/")
+        if not v.startswith(("http://", "https://")):
+            v = f"https://{v}"
+        return v
 
 
 class OrcaSecurityService(BaseService):
@@ -70,7 +73,7 @@ class OrcaSecurityService(BaseService):
                     "query": {"models": ["Alert"], "type": "object_set"},
                     "limit": 1,
                 },
-                timeout=15,
+                timeout=25,
             )
             if response.status_code == 200:
                 return {"success": True}
@@ -87,6 +90,14 @@ class OrcaSecurityService(BaseService):
                 "success": False,
                 "error": (
                     f"Request failed with status code: {response.status_code} — {response.text}"
+                ),
+            }
+        except requests.exceptions.Timeout:
+            return {
+                "success": False,
+                "error": (
+                    "Timed out connecting to Orca Security. "
+                    "Verify the selected Region / Base URL matches your Orca tenant."
                 ),
             }
         except requests.exceptions.ConnectionError:
@@ -122,18 +133,17 @@ class OrcaSecurityService(BaseService):
                 },
                 {
                     "name": "base_url",
-                    "type": "select",
-                    "label": "Region / Base URL",
+                    "type": "text",
+                    "label": "Base URL",
+                    "placeholder": "https://api.orcasecurity.io",
                     "description": (
-                        "Select the region that matches your Orca Security tenant."
+                        "Enter your Orca Security tenant URL "
+                        "(e.g. https://api.orcasecurity.io for US, "
+                        "https://in.app.orcasecurity.io for India, "
+                        "https://eu.app.orcasecurity.io for Europe, "
+                        "https://au.app.orcasecurity.io for Australia, "
+                        "https://app.il.orcasecurity.io for Israel)."
                     ),
-                    "options": [
-                        {"label": "US (api.orcasecurity.io)", "value": "https://api.orcasecurity.io"},
-                        {"label": "Europe (app.eu.orcasecurity.io)", "value": "https://app.eu.orcasecurity.io"},
-                        {"label": "Australia (app.au.orcasecurity.io)", "value": "https://app.au.orcasecurity.io"},
-                        {"label": "India (app.in.orcasecurity.io)", "value": "https://app.in.orcasecurity.io"},
-                        {"label": "Israel (app.il.orcasecurity.io)", "value": "https://app.il.orcasecurity.io"},
-                    ],
                     "required": True,
                 },
             ],

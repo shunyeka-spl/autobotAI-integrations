@@ -86,7 +86,7 @@ class TestOrcaSecurityOffline:
             "orca_security",
             {
                 "api_token": "super-secret-token",
-                "base_url": "https://app.eu.orcasecurity.io",
+                "base_url": "https://eu.app.orcasecurity.io",
             },
         )
         integration = OrcaSecurityIntegration(**d)
@@ -137,23 +137,13 @@ class TestOrcaSecurityOffline:
         assert token_field["type"] == "text/password"
         assert token_field["required"] is True
 
-    def test_get_forms_base_url_is_select_with_all_regions(self):
-        """base_url field must be a select with all 5 Orca regions."""
+    def test_get_forms_base_url_is_text_field(self):
+        """base_url field must be a required text input so any tenant URL can be entered."""
         form = OrcaSecurityService.get_forms()
         url_field = next(f for f in form["children"] if f["name"] == "base_url")
-        assert url_field["type"] == "select"
+        assert url_field["type"] == "text"
         assert url_field["required"] is True
-        option_values = {o["value"] for o in url_field["options"]}
-        expected_regions = {
-            "https://api.orcasecurity.io",
-            "https://app.eu.orcasecurity.io",
-            "https://app.au.orcasecurity.io",
-            "https://app.in.orcasecurity.io",
-            "https://app.il.orcasecurity.io",
-        }
-        assert expected_regions == option_values, (
-            f"Missing region options: {expected_regions - option_values}"
-        )
+        assert "in.app.orcasecurity.io" in url_field["description"]
 
     # ------------------------------------------------------------------
     # Interfaces & details
@@ -185,12 +175,12 @@ class TestOrcaSecurityOffline:
             "orca_security",
             {
                 "api_token": "my-orca-token",
-                "base_url": "https://app.eu.orcasecurity.io",
+                "base_url": "https://eu.app.orcasecurity.io",
             },
         )
         service = integration_service_factory.get_service(None, d)
         creds = service.generate_rest_api_creds()
-        assert creds.base_url == "https://app.eu.orcasecurity.io"
+        assert creds.base_url == "https://eu.app.orcasecurity.io"
         assert creds.headers.get("Authorization") == "Token my-orca-token", (
             "Orca Security requires 'Token <value>' header"
         )
@@ -215,18 +205,18 @@ class TestOrcaSecurityOffline:
 
         d = sample_integration_dict(
             "orca_security",
-            {"api_token": "sdk-token", "base_url": "https://app.in.orcasecurity.io"},
+            {"api_token": "sdk-token", "base_url": "https://in.app.orcasecurity.io"},
         )
         service = integration_service_factory.get_service(None, d)
         sdk_creds = service.generate_python_sdk_creds()
         assert sdk_creds.envs["ORCA_API_TOKEN"] == "sdk-token"
-        assert sdk_creds.envs["ORCA_BASE_URL"] == "https://app.in.orcasecurity.io"
+        assert sdk_creds.envs["ORCA_BASE_URL"] == "https://in.app.orcasecurity.io"
 
         task = SimpleNamespace(creds=sdk_creds, params=[], context={})
         combos = service.build_python_exec_combinations_hook(task, [])
         assert len(combos) == 1
         client = combos[0]["clients"]["orca_security"]
-        assert client.base_url == "https://app.in.orcasecurity.io"
+        assert client.base_url == "https://in.app.orcasecurity.io"
         assert client.headers["Authorization"] == "Token sdk-token"
 
     def test_test_integration_uses_serving_layer_and_token_auth(
@@ -248,12 +238,12 @@ class TestOrcaSecurityOffline:
         monkeypatch.setattr("requests.post", fake_post)
         d = sample_integration_dict(
             "orca_security",
-            {"api_token": "live-tok", "base_url": "https://app.in.orcasecurity.io"},
+            {"api_token": "live-tok", "base_url": "https://in.app.orcasecurity.io"},
         )
         service = integration_service_factory.get_service(None, d)
         result = service._test_integration()
         assert result == {"success": True}
-        assert captured["url"] == "https://app.in.orcasecurity.io/api/serving-layer/query"
+        assert captured["url"] == "https://in.app.orcasecurity.io/api/serving-layer/query"
         assert captured["headers"]["Authorization"] == "Token live-tok"
         assert captured["json"]["query"]["models"] == ["Alert"]
 

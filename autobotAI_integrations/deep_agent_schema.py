@@ -347,6 +347,13 @@ class OffensiveTarget(BaseModel):
     label: Optional[str] = Field(
         None, description="Human-readable label (e.g. domain name or repo slug)"
     )
+    branch: Optional[str] = Field(
+        None,
+        description=(
+            "For repo targets only: branch, tag, or commit to check out before "
+            "scanning. None scans the repository's default branch."
+        ),
+    )
 
 
 class RulesOfEngagement(BaseModel):

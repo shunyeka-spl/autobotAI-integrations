@@ -307,11 +307,38 @@ class AgentKind(str, Enum):
 
 
 class ScanMode(str, Enum):
-    """Depth of an offensive-security scan (maps to the engine's turn budget)."""
+    """Depth or operational mode of an offensive-security scan."""
 
     QUICK = "quick"
     STANDARD = "standard"
     DEEP = "deep"
+    EASM = "easm"
+    RETEST = "retest"
+
+
+class NoiseProfile(str, Enum):
+    """Egress request-pacing profile enforced at the proxy boundary."""
+
+    QUIET = "quiet"
+    BALANCED = "balanced"
+    AGGRESSIVE = "aggressive"
+
+
+class RetestVerdict(str, Enum):
+    """Structured outcome of a dedicated finding retest."""
+
+    STILL_REPRODUCIBLE = "still_reproducible"
+    FIXED = "fixed"
+    CANNOT_CONFIRM = "cannot_confirm"
+
+
+class EvidenceRole(str, Enum):
+    """Role played by a bound HTTP exchange in a finding's proof-of-exploitation."""
+
+    BASELINE = "baseline"
+    PROOF = "proof"
+    VERIFICATION = "verification"
+    SUPPORTING = "supporting"
 
 
 class EngagementType(str, Enum):
@@ -335,6 +362,40 @@ class OffensiveTargetType(str, Enum):
     REPO = "repo"
     IP = "ip"
     PATH = "path"
+    CLOUD_ACCOUNT = "cloud_account"
+    K8S_CLUSTER = "k8s_cluster"
+    IDENTITY_TENANT = "identity_tenant"
+    NETWORK_CIDR = "network_cidr"
+    AI_ENDPOINT = "ai_endpoint"
+    BINARY_ARTIFACT = "binary_artifact"
+
+
+class AuthPersona(BaseModel):
+    """One authenticated test persona for multi-role authorization testing."""
+
+    role: str = Field(
+        ...,
+        description="Role identifier, e.g. 'unauth', 'user_a', 'user_b', 'admin'.",
+    )
+    label: Optional[str] = Field(
+        None, description="Human-readable label for this persona."
+    )
+    headers: Dict[str, str] = Field(
+        default_factory=dict,
+        description="Static HTTP headers for this persona (e.g. Authorization).",
+    )
+    cookies: Dict[str, str] = Field(
+        default_factory=dict,
+        description="Static cookies for this persona.",
+    )
+    login_instructions: Optional[str] = Field(
+        None,
+        description="Non-secret workflow notes describing how this persona authenticates.",
+    )
+    secret_ref: Optional[str] = Field(
+        None,
+        description="Optional reference to a secrets-broker entry (Vault/Secrets Manager).",
+    )
 
 
 class OffensiveTarget(BaseModel):
@@ -367,8 +428,52 @@ class RulesOfEngagement(BaseModel):
         default_factory=list,
         description="Hostnames/IPs the run is permitted to touch (verified scope).",
     )
+    deny_hosts: List[str] = Field(
+        default_factory=list,
+        description="Explicit hostnames/suffixes blocked even if matched by allowed_hosts.",
+    )
+    deny_cidrs: List[str] = Field(
+        default_factory=list,
+        description="Explicit IP/CIDR ranges blocked even if matched by allowed_hosts.",
+    )
+    allow_private_networks: bool = Field(
+        False,
+        description=(
+            "Allow RFC1918/private IP targets. Must stay False for hosted Fargate runs; "
+            "enabled only for authorized customer-hosted VPC/on-prem runners."
+        ),
+    )
+    noise_profile: NoiseProfile = Field(
+        NoiseProfile.BALANCED,
+        description="Per-host egress pacing profile: quiet | balanced | aggressive.",
+    )
+    max_rps: Optional[float] = Field(
+        None,
+        gt=0,
+        description="Optional explicit per-host requests-per-second cap overriding profile default.",
+    )
     no_destructive_actions: bool = Field(
         True, description="Forbid destructive/irreversible actions."
+    )
+    allow_credential_testing: bool = Field(
+        False, description="Permit authorized credential/auth-strength checks."
+    )
+    allow_lateral_movement: bool = Field(
+        False, description="Permit non-destructive lateral-movement path validation."
+    )
+    oast_enabled: bool = Field(
+        True, description="Permit out-of-band callback verification via configured OAST domain."
+    )
+    oast_domain: Optional[str] = Field(
+        None, description="Tenant/platform-hosted OAST callback domain (e.g. oast.example.com)."
+    )
+    purple_team_detection_check: bool = Field(
+        False,
+        description="When True, correlate stamped ATT&CK/ATLAS telemetry against SIEM/EDR integrations.",
+    )
+    mitre_objectives: List[str] = Field(
+        default_factory=list,
+        description="Optional MITRE ATT&CK / ATLAS technique or tactic IDs guiding the engagement.",
     )
     time_window: Optional[str] = Field(
         None, description="Optional human-readable permitted testing window."
@@ -389,7 +494,7 @@ class OffensiveSecurityConfig(BaseModel):
         description="Resolved, ownership-verified targets to scan.",
     )
     scan_mode: ScanMode = Field(
-        ScanMode.STANDARD, description="Scan depth (engine turn budget)."
+        ScanMode.STANDARD, description="Scan depth or operational mode."
     )
     engagement_type: EngagementType = Field(
         EngagementType.PENTEST, description="pentest | red_team | ai_red_team"
@@ -424,6 +529,34 @@ class OffensiveSecurityConfig(BaseModel):
     auth_header: Optional[str] = Field(
         None, description="Optional Authorization header for authenticated HTTP scans."
     )
+    auth_personas: List[AuthPersona] = Field(
+        default_factory=list,
+        description="Multi-role authenticated personas for differential authorization testing.",
+    )
+    retest_finding_ids: List[str] = Field(
+        default_factory=list,
+        description="Guardian task/finding IDs targeted when scan_mode == 'retest'.",
+    )
+    browser_bridge_device_id: Optional[str] = Field(
+        None,
+        description="Optional paired Browser Bridge device ID for interactive SSO/MFA session handoff.",
+    )
+    runner_agent_id: Optional[str] = Field(
+        None,
+        description="Optional customer-hosted VPC/on-prem AgentModel ID; None runs on hosted Fargate.",
+    )
+    lessons_mode: str = Field(
+        "shadow",
+        description="Deterministic RSI lessons mode: off | shadow | inject.",
+    )
+    purple_team_integration_ids: List[str] = Field(
+        default_factory=list,
+        description="Optional SIEM/EDR/Cloud integration IDs queried for purple-team detection scoring.",
+    )
+    worker_llm_config: Optional[LLMConfig] = Field(
+        None,
+        description="Optional secondary LLM config for high-volume worker sub-agents (TPM/cost split).",
+    )
 
 
 class DeepAgentPayload(Payload):
@@ -438,6 +571,10 @@ class DeepAgentPayload(Payload):
     # --- LLM ---------------------------------------------------------------
     llm_config: Optional[LLMConfig] = Field(
         None, description="LLM provider and model configuration"
+    )
+    fallback_llm_configs: List[LLMConfig] = Field(
+        default_factory=list,
+        description="Ordered fallback LLM configs used for multi-provider failover on 429/5xx.",
     )
 
     # --- Prompts -----------------------------------------------------------

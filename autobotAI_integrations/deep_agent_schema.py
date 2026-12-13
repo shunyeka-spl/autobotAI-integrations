@@ -415,6 +415,103 @@ class OffensiveTarget(BaseModel):
             "scanning. None scans the repository's default branch."
         ),
     )
+    integration_id: Optional[str] = Field(
+        None,
+        description=(
+            "Optional tenant integration accountId backing this target "
+            "(e.g. AWS/Azure/GCP/Kubernetes/Okta/Entra/Cloudflare)."
+        ),
+    )
+
+
+OSA_INTEGRATION_CATALOG: Dict[str, List[str]] = {
+    "cloud": ["aws", "azure", "gcp", "cloudflare"],
+    "kubernetes": ["kubernetes"],
+    "identity": [
+        "azure_entra_id",
+        "okta",
+        "cyberark_identity",
+        "microsoft_office_365",
+        "sailpoint",
+        "saviynt",
+    ],
+    "cspm_vuln": [
+        "wiz",
+        "prisma_cloud",
+        "orca_security",
+        "nessus",
+        "rapid7",
+        "snyk",
+        "trivy",
+        "gitguardian",
+        "acunetix",
+    ],
+    "osint_recon": [
+        "shodan",
+        "urlscan",
+        "virustotal",
+        "whois",
+        "mxtoolbox",
+        "recorded_future",
+        "misp",
+        "ipinfo",
+        "emailrep",
+        "abuseipdb",
+        "alienvault_otx",
+        "crowdsec",
+        "ipqs",
+        "ipstack",
+    ],
+    "purple_siem_edr": [
+        "crowdstrike",
+        "microsoft_defender",
+        "sentinelone",
+        "splunk",
+        "wazuh",
+        "aws_security_lake",
+        "coralogix",
+        "datadog",
+        "elasticsearch",
+        "opensearch",
+        "securonix",
+        "trendmicro_vision_one",
+        "devo",
+        "newrelic",
+        "grafana",
+        "prometheus",
+        "palo_alto_scm",
+        "zscaler",
+        "netskope",
+        "cloudflare",
+        "okta",
+        "azure_entra_id",
+    ],
+    "vcs": [
+        "github_app",
+        "github",
+        "gitlab",
+        "bitbucket_cloud",
+        "azure_devops",
+        "git",
+    ],
+    "secrets": ["aws", "azure", "gcp"],
+    "ticketing_hitl": [
+        "jira",
+        "servicenow",
+        "slack_bot",
+        "ms_teams_bot",
+        "google_chat",
+        "email",
+    ],
+}
+
+
+def osa_integration_roles(csp_name: Optional[str]) -> List[str]:
+    """Return all OSA capability roles supported by a tenant integration ``cspName``."""
+    slug = str(csp_name or "").strip().lower()
+    if not slug:
+        return []
+    return [role for role, names in OSA_INTEGRATION_CATALOG.items() if slug in names]
 
 
 class RulesOfEngagement(BaseModel):
@@ -552,6 +649,20 @@ class OffensiveSecurityConfig(BaseModel):
     purple_team_integration_ids: List[str] = Field(
         default_factory=list,
         description="Optional SIEM/EDR/Cloud integration IDs queried for purple-team detection scoring.",
+    )
+    target_integration_ids: List[str] = Field(
+        default_factory=list,
+        description=(
+            "Optional tenant integration accountIds attached as live Cloud, Kubernetes, "
+            "Identity, CSPM, or OSINT red-team targets & recon context."
+        ),
+    )
+    secrets_integration_id: Optional[str] = Field(
+        None,
+        description=(
+            "Optional cloud/secrets integration accountId used at dispatch time to "
+            "resolve AuthPersona.secret_ref entries (e.g. AWS Secrets Manager)."
+        ),
     )
     worker_llm_config: Optional[LLMConfig] = Field(
         None,

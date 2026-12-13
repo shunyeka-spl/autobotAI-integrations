@@ -14,9 +14,11 @@ from autobotAI_integrations.deep_agent_schema import (
     OffensiveSecurityConfig,
     OffensiveTarget,
     OffensiveTargetType,
+    OSA_INTEGRATION_CATALOG,
     RetestVerdict,
     RulesOfEngagement,
     ScanMode,
+    osa_integration_roles,
 )
 
 
@@ -130,3 +132,39 @@ def test_expanded_target_types_retest_personas_and_failover_llms():
     assert roundtrip.offensive_security.runner_agent_id == "agent-vpc-1"
     assert len(roundtrip.fallback_llm_configs) == 2
     assert roundtrip.offensive_security.worker_llm_config.model == "claude-haiku-4-5"
+
+
+def test_osa_integration_catalog_and_target_integration_bindings():
+    assert "aws" in OSA_INTEGRATION_CATALOG["cloud"]
+    assert "azure" in OSA_INTEGRATION_CATALOG["cloud"]
+    assert "gcp" in OSA_INTEGRATION_CATALOG["cloud"]
+    assert "kubernetes" in OSA_INTEGRATION_CATALOG["kubernetes"]
+    assert "okta" in OSA_INTEGRATION_CATALOG["identity"]
+    assert "azure_entra_id" in OSA_INTEGRATION_CATALOG["identity"]
+    assert "crowdstrike" in OSA_INTEGRATION_CATALOG["purple_siem_edr"]
+    assert "splunk" in OSA_INTEGRATION_CATALOG["purple_siem_edr"]
+    assert "shodan" in OSA_INTEGRATION_CATALOG["osint_recon"]
+    assert "wiz" in OSA_INTEGRATION_CATALOG["cspm_vuln"]
+
+    assert "cloud" in osa_integration_roles("aws")
+    assert "secrets" in osa_integration_roles("aws")
+    assert "identity" in osa_integration_roles("okta")
+    assert "purple_siem_edr" in osa_integration_roles("okta")
+    assert osa_integration_roles("unknown_vendor") == []
+
+    osc = OffensiveSecurityConfig(
+        targets=[
+            OffensiveTarget(
+                target="aws://prod-security",
+                target_type=OffensiveTargetType.CLOUD_ACCOUNT,
+                integration_id="acc-aws-1",
+            )
+        ],
+        target_integration_ids=["acc-aws-1", "acc-okta-1", "acc-shodan-1"],
+        purple_team_integration_ids=["acc-splunk-1"],
+        secrets_integration_id="acc-aws-1",
+    )
+    roundtrip = OffensiveSecurityConfig.model_validate(osc.model_dump())
+    assert roundtrip.target_integration_ids == ["acc-aws-1", "acc-okta-1", "acc-shodan-1"]
+    assert roundtrip.secrets_integration_id == "acc-aws-1"
+    assert roundtrip.targets[0].integration_id == "acc-aws-1"

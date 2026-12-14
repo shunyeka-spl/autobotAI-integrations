@@ -700,6 +700,22 @@ class OffensiveSecurityConfig(BaseModel):
         None,
         description="Optional secondary LLM config for high-volume worker sub-agents (TPM/cost split).",
     )
+    osa_run_id: Optional[str] = Field(
+        None,
+        description=(
+            "Core's run-ledger (osa_runs) row id for this execution. Set by core so the "
+            "agent updates that row instead of creating its own; None for runs core "
+            "did not pre-register."
+        ),
+    )
+    osa_trigger: Optional[str] = Field(
+        None,
+        description=(
+            "What started this run, as recorded on core's run-ledger row (e.g. manual, "
+            "schedule, asset_drift, pr_merge, cve_burst). Informational; core owns the "
+            "set of values."
+        ),
+    )
 
     @field_validator("lessons_mode", mode="before")
     @classmethod

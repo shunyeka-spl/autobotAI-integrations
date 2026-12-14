@@ -267,3 +267,22 @@ def test_aws_is_both_a_cloud_target_and_a_purple_team_detection_source():
             by_role[role].append(csp)
     assert "aws" in by_role["cloud"] and "aws" in by_role["purple_siem_edr"]
     assert by_role["purple_siem_edr"].count("aws") == 1
+
+
+def test_osa_run_ledger_fields_are_optional_and_round_trip():
+    osc = OffensiveSecurityConfig()
+    assert osc.osa_run_id is None and osc.osa_trigger is None
+
+    osc = OffensiveSecurityConfig.model_validate(
+        {
+            "targets": [{"target": "https://app.example.com"}],
+            "osa_run_id": "run-6b1fa976",
+            "osa_trigger": "schedule",
+        }
+    )
+    assert (osc.osa_run_id, osc.osa_trigger) == ("run-6b1fa976", "schedule")
+
+    payload = DeepAgentPayload(**_base_payload_kwargs(offensive_security=osc))
+    again = DeepAgentPayload.model_validate_json(payload.model_dump_json())
+    assert again.offensive_security.osa_run_id == "run-6b1fa976"
+    assert again.offensive_security.osa_trigger == "schedule"

@@ -246,3 +246,24 @@ def test_roe_pacing_and_deny_lists_describe_http_proxy_scope():
         description = fields[name].description or ""
         assert "HTTP(S) egress through the scan proxy" in description, name
     assert "enforced at the proxy boundary" not in (NoiseProfile.__doc__ or "")
+
+
+def test_aws_is_both_a_cloud_target_and_a_purple_team_detection_source():
+    assert "aws" in OSA_INTEGRATION_CATALOG["cloud"]
+    assert "aws" in OSA_INTEGRATION_CATALOG["purple_siem_edr"]
+
+    roles = osa_integration_roles("AWS")
+    assert {"cloud", "purple_siem_edr", "secrets"} <= set(roles)
+    assert len(roles) == len(set(roles))
+    # Callers that pick one label (core's payload service uses roles[0]) keep
+    # treating aws as a cloud target.
+    assert roles[0] == "cloud"
+
+    # Grouping by role (as the OSA integrations endpoint does) lists aws under
+    # every role it serves, not just the first.
+    by_role = {role: [] for role in OSA_INTEGRATION_CATALOG}
+    for csp in ("aws", "splunk", "okta"):
+        for role in osa_integration_roles(csp):
+            by_role[role].append(csp)
+    assert "aws" in by_role["cloud"] and "aws" in by_role["purple_siem_edr"]
+    assert by_role["purple_siem_edr"].count("aws") == 1

@@ -472,7 +472,12 @@ OSA_INTEGRATION_CATALOG: Dict[str, List[str]] = {
         "ipqs",
         "ipstack",
     ],
+    # A cspName may serve several roles: "aws" is both a red-team target
+    # ("cloud") and a detection source here (CloudTrail / GuardDuty / Security
+    # Hub for AWS purple teaming). Keep "cloud" ordered first: callers that need
+    # one label use ``osa_integration_roles(...)[0]``.
     "purple_siem_edr": [
+        "aws",
         "crowdstrike",
         "microsoft_defender",
         "sentinelone",
@@ -517,7 +522,11 @@ OSA_INTEGRATION_CATALOG: Dict[str, List[str]] = {
 
 
 def osa_integration_roles(csp_name: Optional[str]) -> List[str]:
-    """Return all OSA capability roles supported by a tenant integration ``cspName``."""
+    """Return all OSA capability roles supported by a tenant integration ``cspName``.
+
+    A cspName can map to several roles (e.g. ``aws`` -> cloud, purple_siem_edr,
+    secrets); roles come back in catalog order, so the first is the primary one.
+    """
     slug = str(csp_name or "").strip().lower()
     if not slug:
         return []

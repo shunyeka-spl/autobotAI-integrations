@@ -13,9 +13,9 @@ AppSync streaming, HITL mode, and skills.
 from __future__ import annotations
 
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from autobotAI_integrations.payload_schema import Payload, PayloadCommonContext
 
@@ -317,11 +317,21 @@ class ScanMode(str, Enum):
 
 
 class NoiseProfile(str, Enum):
-    """Egress request-pacing profile enforced at the proxy boundary."""
+    """Per-host request-pacing profile for HTTP(S) egress through the scan proxy.
+
+    Applies to proxy-aware HTTP(S) traffic routed through the scoped egress
+    proxy; raw TCP/UDP tooling that ignores proxy settings is not paced by it.
+    """
 
     QUIET = "quiet"
     BALANCED = "balanced"
     AGGRESSIVE = "aggressive"
+
+
+#: Deterministic RSI lessons mode for an offensive-security run. A Literal (not an
+#: Enum) so consumers that do ``str(osc.lessons_mode)`` keep getting plain values.
+LessonsMode = Literal["off", "shadow", "inject"]
+LESSONS_MODES: tuple = ("off", "shadow", "inject")
 
 
 class RetestVerdict(str, Enum):
@@ -462,7 +472,12 @@ OSA_INTEGRATION_CATALOG: Dict[str, List[str]] = {
         "ipqs",
         "ipstack",
     ],
+    # A cspName may serve several roles: "aws" is both a red-team target
+    # ("cloud") and a detection source here (CloudTrail / GuardDuty / Security
+    # Hub for AWS purple teaming). Keep "cloud" ordered first: callers that need
+    # one label use ``osa_integration_roles(...)[0]``.
     "purple_siem_edr": [
+        "aws",
         "crowdstrike",
         "microsoft_defender",
         "sentinelone",
@@ -507,7 +522,11 @@ OSA_INTEGRATION_CATALOG: Dict[str, List[str]] = {
 
 
 def osa_integration_roles(csp_name: Optional[str]) -> List[str]:
-    """Return all OSA capability roles supported by a tenant integration ``cspName``."""
+    """Return all OSA capability roles supported by a tenant integration ``cspName``.
+
+    A cspName can map to several roles (e.g. ``aws`` -> cloud, purple_siem_edr,
+    secrets); roles come back in catalog order, so the first is the primary one.
+    """
     slug = str(csp_name or "").strip().lower()
     if not slug:
         return []
@@ -527,11 +546,17 @@ class RulesOfEngagement(BaseModel):
     )
     deny_hosts: List[str] = Field(
         default_factory=list,
-        description="Explicit hostnames/suffixes blocked even if matched by allowed_hosts.",
+        description=(
+            "Explicit hostnames/suffixes blocked even if matched by allowed_hosts. "
+            "Applies to HTTP(S) egress through the scan proxy."
+        ),
     )
     deny_cidrs: List[str] = Field(
         default_factory=list,
-        description="Explicit IP/CIDR ranges blocked even if matched by allowed_hosts.",
+        description=(
+            "Explicit IP/CIDR ranges blocked even if matched by allowed_hosts. "
+            "Applies to HTTP(S) egress through the scan proxy."
+        ),
     )
     allow_private_networks: bool = Field(
         False,
@@ -542,12 +567,18 @@ class RulesOfEngagement(BaseModel):
     )
     noise_profile: NoiseProfile = Field(
         NoiseProfile.BALANCED,
-        description="Per-host egress pacing profile: quiet | balanced | aggressive.",
+        description=(
+            "Per-host pacing profile for HTTP(S) egress through the scan proxy: "
+            "quiet | balanced | aggressive."
+        ),
     )
     max_rps: Optional[float] = Field(
         None,
         gt=0,
-        description="Optional explicit per-host requests-per-second cap overriding profile default.",
+        description=(
+            "Optional explicit per-host requests-per-second cap overriding the profile "
+            "default; applies to HTTP(S) egress through the scan proxy."
+        ),
     )
     no_destructive_actions: bool = Field(
         True, description="Forbid destructive/irreversible actions."
@@ -642,10 +673,11 @@ class OffensiveSecurityConfig(BaseModel):
         None,
         description="Optional customer-hosted VPC/on-prem AgentModel ID; None runs on hosted Fargate.",
     )
-    lessons_mode: str = Field(
+    lessons_mode: LessonsMode = Field(
         "shadow",
         description="Deterministic RSI lessons mode: off | shadow | inject.",
     )
+
     purple_team_integration_ids: List[str] = Field(
         default_factory=list,
         description="Optional SIEM/EDR/Cloud integration IDs queried for purple-team detection scoring.",
@@ -668,6 +700,35 @@ class OffensiveSecurityConfig(BaseModel):
         None,
         description="Optional secondary LLM config for high-volume worker sub-agents (TPM/cost split).",
     )
+    osa_run_id: Optional[str] = Field(
+        None,
+        description=(
+            "Core's run-ledger (osa_runs) row id for this execution. Set by core so the "
+            "agent updates that row instead of creating its own; None for runs core "
+            "did not pre-register."
+        ),
+    )
+    osa_trigger: Optional[str] = Field(
+        None,
+        description=(
+            "What started this run, as recorded on core's run-ledger row (e.g. manual, "
+            "schedule, asset_drift, pr_merge, cve_burst). Informational; core owns the "
+            "set of values."
+        ),
+    )
+
+    @field_validator("lessons_mode", mode="before")
+    @classmethod
+    def _normalize_lessons_mode(cls, value: Any) -> Any:
+        """Accept stored configs: case-insensitive, and None/"" mean the default."""
+        if value is None:
+            return "shadow"
+        if isinstance(value, Enum):
+            value = value.value
+        if isinstance(value, str):
+            return value.strip().lower() or "shadow"
+        return value
+
 
 
 class DeepAgentPayload(Payload):

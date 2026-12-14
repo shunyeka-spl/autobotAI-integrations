@@ -168,3 +168,81 @@ def test_osa_integration_catalog_and_target_integration_bindings():
     assert roundtrip.target_integration_ids == ["acc-aws-1", "acc-okta-1", "acc-shodan-1"]
     assert roundtrip.secrets_integration_id == "acc-aws-1"
     assert roundtrip.targets[0].integration_id == "acc-aws-1"
+
+
+# ---------------------------------------------------------------------------
+# lessons_mode is constrained, but stored configs keep loading
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("inject", "inject"),
+        ("SHADOW", "shadow"),
+        (" Off ", "off"),
+        ("", "shadow"),
+        (None, "shadow"),
+    ],
+)
+def test_lessons_mode_normalizes_stored_values(raw, expected):
+    osc = OffensiveSecurityConfig.model_validate({"lessons_mode": raw})
+    assert osc.lessons_mode == expected
+    assert str(osc.lessons_mode) == expected  # plain string for consumers
+
+
+def test_lessons_mode_rejects_unknown_values():
+    with pytest.raises(ValidationError):
+        OffensiveSecurityConfig.model_validate({"lessons_mode": "aggressive"})
+
+
+def test_pre_v2_stored_config_dict_still_loads():
+    """A config persisted before OSA v2 (plain JSON-shaped dict) must validate."""
+    import json
+
+    stored = json.loads(
+        """
+        {
+          "targets": [
+            {"target": "https://app.example.com", "target_type": "url", "label": "app"},
+            {"target": "https://github.com/acme/app.git", "target_type": "repo"}
+          ],
+          "scan_mode": "standard",
+          "application_id": "app-123"
+        }
+        """
+    )
+    osc = OffensiveSecurityConfig.model_validate(stored)
+    assert [t.target_type for t in osc.targets] == [
+        OffensiveTargetType.URL,
+        OffensiveTargetType.REPO,
+    ]
+    assert osc.lessons_mode == "shadow"
+    assert osc.engagement_type == EngagementType.PENTEST
+    assert osc.auth_personas == [] and osc.target_integration_ids == []
+
+    payload = DeepAgentPayload.model_validate(
+        {
+            "job_id": "job-old",
+            "state": {},
+            "tasks": [],
+            "output_url": {"url": "https://example.invalid/out", "fields": {}},
+            "api_key": "k",
+            "api_url": "https://api.example.invalid",
+            "user_prompt": "run scan",
+            "agent_kind": "offensive_security",
+            "offensive_security": stored,
+        }
+    )
+    assert payload.offensive_security.lessons_mode == "shadow"
+    # Round-trips through JSON unchanged.
+    again = OffensiveSecurityConfig.model_validate_json(osc.model_dump_json())
+    assert again.lessons_mode == "shadow"
+
+
+def test_roe_pacing_and_deny_lists_describe_http_proxy_scope():
+    fields = RulesOfEngagement.model_fields
+    for name in ("noise_profile", "max_rps", "deny_hosts", "deny_cidrs"):
+        description = fields[name].description or ""
+        assert "HTTP(S) egress through the scan proxy" in description, name
+    assert "enforced at the proxy boundary" not in (NoiseProfile.__doc__ or "")

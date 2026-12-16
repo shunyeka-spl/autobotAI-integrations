@@ -24,7 +24,7 @@ ORCA_REGION_URLS = {
 
 
 class OrcaSecurityIntegration(BaseSchema):
-    api_token: str = Field(..., exclude=True)
+    api_token: Optional[str] = Field(default=None, exclude=True)
     base_url: Optional[str] = Field(
         default="https://api.orcasecurity.io",
         description="Orca Security tenant URL — region-specific.",
@@ -61,6 +61,8 @@ class OrcaSecurityService(BaseService):
         super().__init__(ctx, integration)
 
     def _test_integration(self) -> dict:
+        if not self.integration.api_token or not self.integration.api_token.strip():
+            return {"success": False, "error": "API Token is required."}
         try:
             response = requests.post(
                 f"{self.integration.base_url}/api/serving-layer/query",

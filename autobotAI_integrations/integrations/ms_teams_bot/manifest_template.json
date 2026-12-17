@@ -1,7 +1,8 @@
 {
-  "$schema": "https://developer.microsoft.com/json-schemas/teams/v1.16/MicrosoftTeams.schema.json",
-  "manifestVersion": "1.16",
-  "version": "1.1.0",
+  "$schema": "https://developer.microsoft.com/json-schemas/teams/v1.27/MicrosoftTeams.schema.json",
+  "manifestVersion": "1.27",
+  "version": "1.2.0",
+  "supportsChannelFeatures": "tier1",
   "id": "{{BOT_ID}}",
   "developer": {
     "name": "autobotAI",
@@ -25,9 +26,40 @@
   "bots": [
     {
       "botId": "{{BOT_ID}}",
-      "scopes": ["personal", "team", "groupchat"],
+      "scopes": ["personal", "team", "groupChat"],
       "supportsFiles": false,
-      "isNotificationOnly": false
+      "isNotificationOnly": false,
+      "commandLists": [
+        {
+          "scopes": ["personal", "team", "groupChat"],
+          "commands": [
+            {
+              "title": "What can you do?",
+              "description": "See what Optimus can help with",
+              "type": "prompt",
+              "prompt": "What can you help me with? Give me a short overview of what you can do and which of my integrations you can use."
+            },
+            {
+              "title": "Summarize open findings",
+              "description": "Open security findings by severity, with what to fix first",
+              "type": "prompt",
+              "prompt": "Summarize my open security findings by severity and suggest what to fix first."
+            },
+            {
+              "title": "Check my bots",
+              "description": "Recent bot runs and any failures",
+              "type": "prompt",
+              "prompt": "List my autobotAI bots and tell me which ones failed recently and why."
+            },
+            {
+              "title": "Investigate an alert",
+              "description": "Walk through an alert step by step",
+              "type": "prompt",
+              "prompt": "Help me investigate an alert. Ask me for the details you need first."
+            }
+          ]
+        }
+      ]
     }
   ],
   "permissions": ["identity", "messageTeamMembers"],

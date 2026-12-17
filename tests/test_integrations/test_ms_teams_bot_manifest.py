@@ -45,7 +45,15 @@ class TestMsTeamsBotManifestTemplate(unittest.TestCase):
 
     def test_app_version_is_above_last_shipped(self):
         version = tuple(int(x) for x in _manifest()["version"].split("."))
-        self.assertGreater(version, (1, 1, 0))
+        self.assertGreater(version, (1, 2, 0))
+
+    def test_no_resource_specific_consent(self):
+        # RSC (read every message in a team/chat) needs admin or owner consent
+        # and greys out "Add" for ordinary users. Optimus only needs messages
+        # sent to it, which Teams delivers without RSC.
+        m = _manifest()
+        self.assertNotIn("authorization", m)
+        self.assertNotIn("webApplicationInfo", m)
 
 
 if __name__ == "__main__":

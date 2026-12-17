@@ -48,7 +48,8 @@ class MsTeamsBotIntegration(BaseSchema):
         "Channel.ReadBasic.All, AppCatalog.Read.All, and "
         "TeamsAppInstallation.ReadWriteSelfForTeam.All (or "
         "TeamsAppInstallation.ReadWriteForTeam.All) with admin consent; "
-        "publish the app to the org catalog. Personal DM is fallback only."
+        "publish the app to the org catalog. Personal DM is fallback only. "
+        "In shared or private channels, add Optimus to each channel."
     )
 
 

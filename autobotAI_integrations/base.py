@@ -5,6 +5,7 @@ import shutil
 import os
 import subprocess
 import sys
+import time
 import inspect
 import platform
 import json
@@ -640,6 +641,142 @@ def executor(context):
         except FileNotFoundError:
             logger.info("File Not Found on path {}".format(config_path))
 
+    # `steampipe service start` returns once Postgres is up, while each
+    # connection's schema is still loading in the background. powerpipe queries
+    # the database directly and does not wait, so a benchmark started too early
+    # fails every control with 'relation "<table>" does not exist (SQLSTATE 42P01)'.
+    STEAMPIPE_CONNECTION_WAIT_SECONDS = 300
+    STEAMPIPE_CONNECTION_POLL_SECONDS = 5
+    STEAMPIPE_MISSING_TABLE_RETRY_DELAY_SECONDS = 30
+
+    @staticmethod
+    def _steampipe_connection_names(payload_task: PayloadTask) -> List[str]:
+        config = getattr(payload_task.creds, "config", None) or ""
+        names = re.findall(r'^\s*connection\s+"([^"]+)"', config, flags=re.MULTILINE)
+        if not names and getattr(payload_task.creds, "connection_name", None):
+            names = [payload_task.creds.connection_name]
+        # The names are put into SQL below, so keep only plain identifiers.
+        return [n for n in dict.fromkeys(names) if re.fullmatch(r"[A-Za-z0-9_-]+", n)]
+
+    @staticmethod
+    def _steampipe_query_rows(sql: str, env: dict) -> Optional[List[dict]]:
+        """Rows from a query on the running Steampipe service, or None if it failed."""
+        try:
+            process = subprocess.run(
+                ["steampipe", "query", sql, "--output", "json"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=env,
+                timeout=60,
+            )
+        except subprocess.TimeoutExpired:
+            return None
+        if process.returncode != 0:
+            return None
+        try:
+            output = json.loads(process.stdout.decode("utf-8") or "null")
+        except ValueError:
+            return None
+        if isinstance(output, dict):
+            output = output.get("rows")
+        return output if isinstance(output, list) else None
+
+    def _wait_for_steampipe_connections(self, connection_names: List[str], env: dict) -> bool:
+        if not connection_names:
+            return True
+        names = ", ".join(f"'{name}'" for name in connection_names)
+        state_sql = (
+            "select name, state from steampipe_internal.steampipe_connection "
+            f"where name in ({names})"
+        )
+        schema_sql = (
+            "select table_schema as name, 'ready' as state from information_schema.tables "
+            f"where table_schema in ({names}) group by table_schema"
+        )
+        pending = set(connection_names)
+        started = time.monotonic()
+        while True:
+            rows = self._steampipe_query_rows(state_sql, env)
+            if rows is None:
+                # Steampipe without the connection-state table: wait for the schema's tables.
+                rows = self._steampipe_query_rows(schema_sql, env) or []
+            for row in rows:
+                state = row.get("state")
+                if state == "ready":
+                    pending.discard(row.get("name"))
+                elif state in ("error", "disabled"):
+                    logger.error(f"Steampipe connection '{row.get('name')}' is in state '{state}'")
+                    pending.discard(row.get("name"))
+            elapsed = time.monotonic() - started
+            if not pending:
+                logger.info(
+                    f"Steampipe connections ready after {elapsed:.0f}s: {', '.join(connection_names)}"
+                )
+                return True
+            if elapsed >= self.STEAMPIPE_CONNECTION_WAIT_SECONDS:
+                logger.error(
+                    f"Steampipe connections not ready after {self.STEAMPIPE_CONNECTION_WAIT_SECONDS}s: "
+                    f"{', '.join(sorted(pending))}. Running the benchmark anyway."
+                )
+                return False
+            time.sleep(self.STEAMPIPE_CONNECTION_POLL_SECONDS)
+
+    @staticmethod
+    def _benchmark_status(output) -> Optional[Dict[str, int]]:
+        if not isinstance(output, dict):
+            return None
+        status = (output.get("summary") or {}).get("status") or {}
+        return {key: int(status.get(key) or 0) for key in ("alarm", "ok", "info", "skip", "error")}
+
+    @classmethod
+    def _benchmark_failed_every_control(cls, output) -> bool:
+        status = cls._benchmark_status(output)
+        if not status:
+            return False
+        return status["error"] > 0 and not any(
+            status[key] for key in ("alarm", "ok", "info", "skip")
+        )
+
+    @staticmethod
+    def _first_benchmark_run_error(output) -> Optional[str]:
+        pending = [output]
+        while pending:
+            node = pending.pop(0)
+            if not isinstance(node, dict):
+                continue
+            if node.get("run_error"):
+                return node["run_error"]
+            pending.extend(node.get("groups") or [])
+            pending.extend(node.get("controls") or [])
+        return None
+
+    @classmethod
+    def _benchmark_failed_on_missing_tables(cls, raw_stdout: bytes) -> bool:
+        try:
+            output = json.loads(raw_stdout.decode("utf-8"))
+        except ValueError:
+            return False
+        first_error = cls._first_benchmark_run_error(output) or ""
+        return cls._benchmark_failed_every_control(output) and "SQLSTATE 42P01" in first_error
+
+    @staticmethod
+    def _run_powerpipe_benchmark(payload_task: PayloadTask, mod_path: str, env: dict):
+        logger.info("Running Benchmark...")
+        return subprocess.run(
+            [
+                "powerpipe",
+                "benchmark",
+                "run",
+                "{}".format(payload_task.executable),
+                "--output",
+                "json",
+            ],
+            cwd=mod_path,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=env,
+        )
+
     # Handle Compliance Executions
     def _execute_steampipe_compliance(self, payload_task: PayloadTask):
         mods_dir = "/tmp/mods/compliances"
@@ -679,30 +816,26 @@ def executor(context):
             stderr=subprocess.DEVNULL,
             env=env,
         )
-
-        logger.info(f"Running Benchmark...")
-        process = subprocess.run(
-            [
-                "powerpipe",
-                "benchmark",
-                "run",
-                "{}".format(payload_task.executable),
-                "--output",
-                "json",
-            ],
-            cwd=path,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            env=env,
-        )
-
-        logger.info("Stopping Steampipe Service...")
-        subprocess.run(
-            ["steampipe", "service", "stop"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            env=env,
-        )
+        try:
+            connection_names = self._steampipe_connection_names(payload_task)
+            self._wait_for_steampipe_connections(connection_names, env)
+            process = self._run_powerpipe_benchmark(payload_task, path, env)
+            if self._benchmark_failed_on_missing_tables(process.stdout):
+                logger.warning(
+                    "Every control failed on a missing table; waiting for the "
+                    "Steampipe schema and running the benchmark once more."
+                )
+                time.sleep(self.STEAMPIPE_MISSING_TABLE_RETRY_DELAY_SECONDS)
+                self._wait_for_steampipe_connections(connection_names, env)
+                process = self._run_powerpipe_benchmark(payload_task, path, env)
+        finally:
+            logger.info("Stopping Steampipe Service...")
+            subprocess.run(
+                ["steampipe", "service", "stop"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                env=env,
+            )
 
         return process
 
@@ -789,6 +922,27 @@ def executor(context):
                     "other_details": {"non_json_output": stdout, "stderr": error_str},
                 }
             ]
+
+        # A benchmark whose every control errored still exits cleanly; report it
+        # so the run is not recorded as a silent success with no results.
+        if execution_mode == "compliance" and self._benchmark_failed_every_control(stdout):
+            status = self._benchmark_status(stdout)
+            message = (
+                f"Benchmark {payload_task.executable} returned no results: all "
+                f"{status['error']} controls failed. First error: "
+                f"{self._first_benchmark_run_error(stdout)}"
+            )
+            logger.error(message)
+            stderr.append(
+                {
+                    "message": message,
+                    "other_details": {
+                        "execution_details": getattr(
+                            payload_task.context, "execution_details", None
+                        )
+                    },
+                }
+            )
 
         logger.info(f"Transforming Output for {execution_mode}")
         logger.debug(f"Stdout: {stdout}")

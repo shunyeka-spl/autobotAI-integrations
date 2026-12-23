@@ -194,7 +194,7 @@ class AzureOpenAIService(AIBaseService):
                     "type": "text",
                     "label": "OpenAI Model to test the integration with (NOTE: ENABLE `text-embedding-3-small` BEFORE USING MEMORY SPACES)",
                     "placeholder": "gpt-4o-mini",
-                    "required": False,
+                    "required": True,
                 }
             ],
         }

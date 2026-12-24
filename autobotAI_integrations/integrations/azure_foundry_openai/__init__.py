@@ -125,6 +125,58 @@ class AzureOpenAIService(AIBaseService):
         except Exception as e:
             return {"error": "Details can not be fetched"}
 
+    def _list_azure_deployments(self):
+        """Deployment names from the data plane, or None when listing is unavailable."""
+        import requests
+        from urllib.parse import quote
+
+        from autobotAI_integrations.utils.llm_model_listing import id_looks_non_text
+
+        endpoint = (self.integration.azure_endpoint or "").rstrip("/")
+        if not endpoint.startswith("https://"):
+            return None
+        version = (self.integration.azure_api_version or "v1").strip() or "v1"
+        headers = {"api-key": self.integration.api_key or ""}
+        urls = [f"{endpoint}/openai/deployments?api-version={quote(version, safe='')}"]
+        if version != "2024-10-21":
+            urls.append(f"{endpoint}/openai/deployments?api-version=2024-10-21")
+        for url in urls:
+            try:
+                response = requests.get(url, headers=headers, timeout=20)
+                if response.status_code >= 400 or not response.content:
+                    continue
+                payload = response.json()
+            except Exception as e:
+                logger.warn(f"Azure Foundry deployment listing failed: {e}")
+                continue
+            rows = None
+            if isinstance(payload, dict):
+                rows = payload.get("data")
+                if rows is None:
+                    rows = payload.get("value")
+            elif isinstance(payload, list):
+                rows = payload
+            if not isinstance(rows, list):
+                continue
+            names = []
+            for item in rows:
+                if not isinstance(item, dict):
+                    continue
+                status = str(item.get("status") or "").lower()
+                if status and status not in ("succeeded", "running"):
+                    continue
+                name = item.get("id") or item.get("name")
+                model = item.get("model") or name
+                if isinstance(model, dict):
+                    model = model.get("name") or model.get("id") or name
+                if not isinstance(name, str) or not name.strip():
+                    continue
+                if model and id_looks_non_text(str(model)):
+                    continue
+                names.append(name.strip())
+            return names
+        return None
+
     def list_llm_models(self) -> dict:
         from autobotAI_integrations.utils.llm_model_listing import (
             build_llm_model_report,
@@ -133,16 +185,29 @@ class AzureOpenAIService(AIBaseService):
 
         tested = tested_models_from_details(self.get_integration_specific_details())
         configured = (self.integration.test_model or "").strip() or None
+        extra = {"configured_deployment": configured} if configured else None
+        deployments = self._list_azure_deployments()
+        if deployments is not None:
+            return build_llm_model_report(
+                integration_id=self.integration.accountId,
+                integration_type="azure_foundry_openai",
+                tested_models=tested,
+                available_models=deployments,
+                live_supported=True,
+                live_source="azure.openai.deployments",
+                extra=extra,
+            )
         return build_llm_model_report(
             integration_id=self.integration.accountId,
             integration_type="azure_foundry_openai",
             tested_models=tested,
             live_supported=False,
             live_reason=(
-                "This Azure Foundry integration stores an endpoint and API key only. "
-                "It cannot list deployed models. Use a deployment name from the Azure portal."
+                "This Azure Foundry account did not return a deployment list "
+                "with the stored endpoint and API key. Use a deployment name "
+                "from the Azure portal."
             ),
-            extra={"configured_deployment": configured} if configured else None,
+            extra=extra,
         )
 
     @staticmethod

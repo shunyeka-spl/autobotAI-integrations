@@ -135,10 +135,11 @@ class OllamaService(AIBaseService):
                 live_source="ollama.list",
                 live_error=str(details.get("error")),
             )
+        # Ollama has no repo catalog. The canvas list is the live host list.
         return build_llm_model_report(
             integration_id=self.integration.accountId,
             integration_type="ollama",
-            tested_models=[],
+            tested_models=available,
             available_models=available,
             live_supported=True,
             live_source="ollama.list",

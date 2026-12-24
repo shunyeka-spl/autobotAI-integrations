@@ -330,7 +330,7 @@ class AWSBedrockService(AIBaseService):
 
         profiles: List[str] = []
         token = None
-        while True:
+        for _ in range(20):
             kwargs = {"typeEquals": "SYSTEM_DEFINED"}
             if token:
                 kwargs["nextToken"] = token
@@ -361,15 +361,16 @@ class AWSBedrockService(AIBaseService):
 
     def list_llm_models(self) -> dict:
         from autobotAI_integrations.utils.llm_model_listing import (
+            bedrock_model_key,
             build_llm_model_report,
+            dedupe_bedrock_models,
             tested_models_from_details,
-            unique_ids,
         )
 
         tested = tested_models_from_details(self.get_integration_specific_details())
         try:
             bedrock = self._get_aws_client("bedrock")
-            available = unique_ids(
+            available = dedupe_bedrock_models(
                 self._list_bedrock_inference_profiles(bedrock)
                 + self._list_bedrock_foundation_models(bedrock)
             )
@@ -380,6 +381,7 @@ class AWSBedrockService(AIBaseService):
                 available_models=available,
                 live_supported=True,
                 live_source="bedrock.list_inference_profiles+list_foundation_models",
+                match_key=bedrock_model_key,
             )
         except Exception as e:
             logger.warn(f"AWS Bedrock live model listing failed: {e}")

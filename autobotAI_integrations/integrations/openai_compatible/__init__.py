@@ -348,13 +348,14 @@ class OpenAICompatibleService(AIBaseService):
         except Exception as e:
             live_error = str(e)
             logger.info("openai_compatible: live /models listing failed: %s", e)
-        available = filter_text_to_text(unique_ids(configured + discovered))
+        # Canvas extras are the configured Models field plus discovered ids.
+        tested = unique_ids(configured + discovered) if discovered else configured
         if discovered:
             return build_llm_model_report(
                 integration_id=self.integration.accountId,
                 integration_type="openai_compatible",
-                tested_models=configured,
-                available_models=available,
+                tested_models=tested,
+                available_models=filter_text_to_text(discovered),
                 live_supported=True,
                 live_source="openai_compatible.models",
             )

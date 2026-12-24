@@ -192,10 +192,21 @@ class BaseService:
         not available. LLM integrations override this when the provider can
         be asked with the credentials this integration stores.
         """
+        from autobotAI_integrations.models import IntegrationCategory
         from autobotAI_integrations.utils.llm_model_listing import (
             build_llm_model_report,
             tested_models_from_details,
         )
+
+        category = getattr(self.integration, "category", None)
+        if category and str(category) != IntegrationCategory.AI.value:
+            return build_llm_model_report(
+                integration_id=getattr(self.integration, "accountId", None),
+                integration_type=getattr(self.integration, "cspName", "") or "",
+                tested_models=[],
+                live_supported=False,
+                live_reason="This integration is not an AI model account.",
+            )
 
         details = {}
         try:

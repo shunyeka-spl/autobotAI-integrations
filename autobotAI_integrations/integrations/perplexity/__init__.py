@@ -10,6 +10,7 @@ from pydantic import Field
 
 from autobotAI_integrations.models import IntegrationCategory, RestAPICreds, SDKClient, SDKCreds
 from autobotAI_integrations.payload_schema import PayloadTask
+from autobotAI_integrations.utils.logging_config import logger
 
 
 class PerplexityIntegration(BaseSchema):
@@ -51,27 +52,17 @@ class PerplexityService(BaseService):
         from autobotAI_integrations.utils.llm_model_listing import (
             build_llm_model_report,
             filter_text_to_text,
+            perplexity_model_key,
             tested_models_from_details,
         )
 
         tested = tested_models_from_details(self.get_integration_specific_details())
         try:
             response = requests.get(
-                "https://api.perplexity.ai/models",
+                "https://api.perplexity.ai/v1/models",
                 headers={"Authorization": f"Bearer {self.integration.api_key}"},
                 timeout=20,
             )
-            if response.status_code == 404:
-                return build_llm_model_report(
-                    integration_id=self.integration.accountId,
-                    integration_type="perplexity",
-                    tested_models=tested,
-                    live_supported=False,
-                    live_reason=(
-                        "Perplexity does not expose a models list this integration can read. "
-                        "tested_models is the catalog autobotAI lists."
-                    ),
-                )
             response.raise_for_status()
             payload = response.json() if response.content else {}
             data = payload.get("data") if isinstance(payload, dict) else payload
@@ -81,24 +72,29 @@ class PerplexityService(BaseService):
                     ids.append(item.get("id") or item.get("name"))
                 else:
                     ids.append(item)
+            # This integration invokes chat ids such as `sonar`. Keep the
+            # provider prefix off the reported id when the live list uses it.
+            available = []
+            for model_id in filter_text_to_text(ids):
+                key = perplexity_model_key(model_id)
+                available.append(key if model_id.lower().startswith("perplexity/") else model_id)
             return build_llm_model_report(
                 integration_id=self.integration.accountId,
                 integration_type="perplexity",
                 tested_models=tested,
-                available_models=filter_text_to_text(ids),
+                available_models=available,
                 live_supported=True,
-                live_source="perplexity.models",
+                live_source="perplexity.v1.models",
+                match_key=perplexity_model_key,
             )
         except Exception as e:
+            logger.warn(f"Perplexity live model listing failed: {e}")
             return build_llm_model_report(
                 integration_id=self.integration.accountId,
                 integration_type="perplexity",
                 tested_models=tested,
-                live_supported=False,
-                live_reason=(
-                    "Perplexity live model listing is not available for this account. "
-                    "tested_models is the catalog autobotAI lists."
-                ),
+                live_supported=True,
+                live_source="perplexity.v1.models",
                 live_error=str(e),
             )
 

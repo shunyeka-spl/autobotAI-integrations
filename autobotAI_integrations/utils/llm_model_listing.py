@@ -8,7 +8,7 @@ can be asked with the credentials this integration stores.
 
 from __future__ import annotations
 
-from typing import Any, Dict, Iterable, List, Optional, Sequence
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence
 
 
 # Tokens that mark a model as not text-to-text. Matching is substring, case
@@ -34,6 +34,12 @@ _NON_TEXT_ID_TOKENS = (
     "tts-",
     "gpt-image",
 )
+
+LIVE_LIST_FAILED = "Live model listing failed."
+AVAILABLE_MODEL_LIMIT = 100
+
+_BEDROCK_GEO_PREFIXES = ("global.", "us-gov.", "us.", "eu.", "apac.")
+
 
 # Bedrock ids that are not chat / text-to-text. Kept in one place so extras
 # filtering and live listing stay aligned.
@@ -102,6 +108,36 @@ def tested_models_from_details(details: Optional[Dict[str, Any]]) -> List[str]:
     return unique_ids(details.get("models") or [])
 
 
+def bedrock_model_key(model_id: str) -> str:
+    """Same Bedrock model under global, regional, and foundation ids."""
+    lowered = (model_id or "").strip().lower()
+    for prefix in _BEDROCK_GEO_PREFIXES:
+        if lowered.startswith(prefix):
+            return lowered[len(prefix):]
+    return lowered
+
+
+def dedupe_bedrock_models(model_ids: Iterable[Any]) -> List[str]:
+    """Keep the first id for each Bedrock model. Callers list profiles first."""
+    seen = set()
+    out: List[str] = []
+    for model_id in unique_ids(model_ids):
+        key = bedrock_model_key(model_id)
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        out.append(model_id)
+    return out
+
+
+def perplexity_model_key(model_id: str) -> str:
+    """Chat ids are bare (`sonar`); the Agent API list uses `perplexity/sonar`."""
+    lowered = (model_id or "").strip().lower()
+    if lowered.startswith("perplexity/"):
+        return lowered.split("/", 1)[1]
+    return lowered
+
+
 def bedrock_profile_is_text(profile_id: str) -> bool:
     return bool(profile_id) and not id_looks_non_text(profile_id, BEDROCK_NON_TEXT_TOKENS)
 
@@ -152,9 +188,11 @@ def build_llm_model_report(
     live_reason: Optional[str] = None,
     live_error: Optional[str] = None,
     extra: Optional[Dict[str, Any]] = None,
+    match_key: Optional[Callable[[str], str]] = None,
 ) -> Dict[str, Any]:
     tested = unique_ids(tested_models)
     available = unique_ids(available_models or [])
+    key_for = match_key or (lambda model_id: model_id.lower())
     report: Dict[str, Any] = {
         "integration_id": integration_id,
         "integration_type": integration_type,
@@ -169,16 +207,26 @@ def build_llm_model_report(
     if live_reason:
         report["live_listing"]["reason"] = live_reason
     if live_error:
-        report["live_listing"]["error"] = live_error
+        # Provider exception text can include hosts, account ids, or URLs.
+        report["live_listing"]["error"] = LIVE_LIST_FAILED
     if live_supported and not live_error:
-        tested_keys = {item.lower() for item in tested}
-        available_keys = {item.lower() for item in available}
-        report["available_not_tested"] = [
-            item for item in available if item.lower() not in tested_keys
+        tested_keys = {key_for(item) for item in tested}
+        available_keys = {key_for(item) for item in available}
+        available_not_tested = [
+            item for item in available if key_for(item) not in tested_keys
         ]
-        report["tested_not_available"] = [
-            item for item in tested if item.lower() not in available_keys
+        tested_not_available = [
+            item for item in tested if key_for(item) not in available_keys
         ]
+        if len(available) > AVAILABLE_MODEL_LIMIT:
+            report["available_models_total"] = len(available)
+            available = available[:AVAILABLE_MODEL_LIMIT]
+            report["available_models"] = available
+        if len(available_not_tested) > AVAILABLE_MODEL_LIMIT:
+            report["available_not_tested_total"] = len(available_not_tested)
+            available_not_tested = available_not_tested[:AVAILABLE_MODEL_LIMIT]
+        report["available_not_tested"] = available_not_tested
+        report["tested_not_available"] = tested_not_available
         report["note"] = (
             "tested_models is the catalog autobotAI lists and tests. "
             "available_models is the live text-to-text inventory for this account."

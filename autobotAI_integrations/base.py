@@ -50,6 +50,69 @@ from autobotAI_integrations.utils import (
 from autobotAI_integrations.utils.security_measures import SecurityError
 
 
+# Headers that carry no credential and are kept on every redirect hop. Every
+# other header (Authorization, X-Api-Key, x-token, Netskope-Api-Token, ...)
+# is dropped when a redirect leaves the original origin. Cookie is kept
+# because requests rebuilds it from the domain-scoped cookie jar, and
+# Proxy-Authorization because it is meant for the proxy, not the target.
+_REDIRECT_SAFE_HEADERS = frozenset(
+    {
+        "accept",
+        "accept-encoding",
+        "accept-language",
+        "cache-control",
+        "connection",
+        "content-length",
+        "content-type",
+        "cookie",
+        "proxy-authorization",
+        "transfer-encoding",
+        "user-agent",
+    }
+)
+_LOG_SAFE_HEADERS = _REDIRECT_SAFE_HEADERS - {"cookie", "proxy-authorization"}
+_SENSITIVE_NAME_RE = re.compile(
+    r"auth|token|key|secret|passw|session|cookie|signature|credential|jwt",
+    re.IGNORECASE,
+)
+
+
+class CredentialSafeRedirectSession(requests.Session):
+    """A Session that drops credential headers when a redirect leaves the origin.
+
+    requests strips only Authorization on a cross-host redirect. Integrations
+    also send credentials in custom headers such as X-Api-Key, which requests
+    would forward to whatever host the redirect names.
+    """
+
+    def rebuild_auth(self, prepared_request, response):
+        if self.should_strip_auth(response.request.url, prepared_request.url):
+            for name in list(prepared_request.headers):
+                if name.lower() not in _REDIRECT_SAFE_HEADERS:
+                    del prepared_request.headers[name]
+        super().rebuild_auth(prepared_request, response)
+
+
+def redact_headers(headers: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Copy of headers for logging, with every value that may be a credential masked."""
+    if not headers:
+        return headers
+    return {
+        name: value if str(name).lower() in _LOG_SAFE_HEADERS else "***"
+        for name, value in headers.items()
+    }
+
+
+def redact_params(params: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Copy of query parameters for logging, with credential-like names masked."""
+    if not params:
+        return params
+    return {
+        name: "***" if _SENSITIVE_NAME_RE.search(str(name)) else value
+        for name, value in params.items()
+    }
+
+
 
 def _reset_default_aws_session():
     """Drop boto3's module-level default session (it caches the credentials
@@ -1028,7 +1091,8 @@ def executor(context):
     ) -> Union[Dict[str, Any], List[Dict[str, Any]]]:
         logger.info(f"Making {method} request to {url}")
         logger.debug(
-            f"Headers: {headers}, Params: {params}, JSON: {json_data}, Form Data: {form_data}"
+            f"Headers: {redact_headers(headers)}, Params: {redact_params(params)}, "
+            f"JSON: {json_data}, Form Data: {form_data}"
         )
 
         response = None
@@ -1038,17 +1102,20 @@ def executor(context):
                 logger.info("Both JSON and form data provided - using JSON data only")
                 form_data = None
 
-            response = requests.request(
-                method=method,
-                url=url,
-                headers=headers if headers else None,
-                params=params if params else None,
-                json=json_data if json_data else None,
-                data=form_data if form_data else None,
-                timeout=timeout,
-                verify=verify_ssl,
-                auth=auth if auth else None,
-            )
+            # Redirects are still followed, but credential headers are dropped
+            # on any hop that leaves the original origin.
+            with CredentialSafeRedirectSession() as session:
+                response = session.request(
+                    method=method,
+                    url=url,
+                    headers=headers if headers else None,
+                    params=params if params else None,
+                    json=json_data if json_data else None,
+                    data=form_data if form_data else None,
+                    timeout=timeout,
+                    verify=verify_ssl,
+                    auth=auth if auth else None,
+                )
 
             logger.info(f"Response Status Code: {response.status_code}")
             logger.debug(f"Response Text: {response.text}")

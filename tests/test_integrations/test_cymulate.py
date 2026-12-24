@@ -125,3 +125,86 @@ def executor(context):
         test_result_format(result)
         assert result.resources[0]["x_token"] == "cym-test-token"
         assert result.resources[0]["base_url"] == US_API
+
+
+class TestCymulateUrlAllowlist:
+    """api_url and mcp_url carry the API token, so only Cymulate hosts are accepted."""
+
+    def _integration(self, **fields):
+        from autobotAI_integrations.integrations.cymulate import CymulateIntegration
+
+        return CymulateIntegration(
+            userId="test@pytest.com",
+            alias="test",
+            cspName="cymulate",
+            api_token="cym-test-token",
+            **fields,
+        )
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://api.us-app.cymulate.com",
+            "https://api.app.cymulate.com/",
+            "https://us-api.cymulate.com",
+            "https://API.Cymulate.com",
+        ],
+    )
+    def test_api_url_accepts_cymulate_hosts(self, url):
+        assert self._integration(api_url=url).api_url == url.lower().rstrip("/")
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://attacker.example",
+            "https://api.cymulate.com.attacker.example",
+            "https://attacker.example/api.cymulate.com",
+            "https://api.cymulate.com@attacker.example",
+            "https://user:pw@api.cymulate.com",
+            "http://api.cymulate.com",
+            "https://api.cymulate.com:8443",
+            "https://api.cymulate.com/v2",
+            "https://api.cymulate.com#@attacker.example",
+            "https://evil.cymulate.com",
+            "https://8.8.8.8",
+        ],
+    )
+    def test_api_url_rejects_other_hosts(self, url):
+        from pydantic import ValidationError
+
+        with pytest.raises(ValidationError):
+            self._integration(api_url=url)
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://mcp.cymulate.com/mcp",
+            "https://api.us-app.cymulate.com/mcp",
+            "https://mcp.us.cymulate.com/v1/mcp/",
+        ],
+    )
+    def test_mcp_url_accepts_cymulate_hosts(self, url):
+        integration = self._integration(mcp_url=url)
+        assert integration.mcp_url == url.rstrip("/")
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://your-cymulate-mcp.example/mcp",
+            "https://cymulate.com.attacker.example/mcp",
+            "https://attackercymulate.com/mcp",
+            "https://mcp.cymulate.com@attacker.example/mcp",
+            "http://mcp.cymulate.com/mcp",
+            "https://mcp.cymulate.com:8443/mcp",
+            "https://169.254.169.254/mcp",
+            "https://localhost/mcp",
+        ],
+    )
+    def test_mcp_url_rejects_other_hosts(self, url):
+        from pydantic import ValidationError
+
+        with pytest.raises(ValidationError):
+            self._integration(mcp_url=url)
+
+    def test_empty_mcp_url_is_none(self):
+        assert self._integration(mcp_url="").mcp_url is None

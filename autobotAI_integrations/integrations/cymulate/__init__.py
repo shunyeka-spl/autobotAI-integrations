@@ -28,7 +28,6 @@ CYMULATE_API_URLS = (
 DEFAULT_API_URL = CYMULATE_API_URLS[0]
 ENVIRONMENTS_PATH = "/v2/threats"
 TOKEN_PATH = "/oauth2/token"
-_BLOCKED_MCP_HOSTS = {"localhost", "metadata.google.internal", "169.254.169.254"}
 
 
 class CymulateAuthTypes(str, Enum):
@@ -99,33 +98,63 @@ def fetch_access_token(
     return token.strip()
 
 
-def _normalize_https_url(value: Optional[str], *, required: bool) -> Optional[str]:
+_CYMULATE_API_HOSTS = frozenset(urlparse(url).hostname for url in CYMULATE_API_URLS)
+_CYMULATE_DOMAIN = "cymulate.com"
+
+
+def _parse_https_url(value: Optional[str], *, required: bool):
+    """Return (normalized_url, parsed) for an https URL without credentials."""
     if value is None or (isinstance(value, str) and not value.strip()):
         if required:
             raise ValueError("An https URL is required")
-        return None
+        return None, None
     raw = str(value).strip().rstrip("/")
     parsed = urlparse(raw)
     host = (parsed.hostname or "").lower()
-    if parsed.scheme != "https" or not host or parsed.username or parsed.password:
-        raise ValueError("URL must be https and must not include credentials")
-    if host in _BLOCKED_MCP_HOSTS or host.endswith(".local") or host.endswith(".internal"):
-        raise ValueError("URL host is not allowed")
     try:
-        import ipaddress
-
-        ip = ipaddress.ip_address(host)
+        port = parsed.port
     except ValueError:
-        ip = None
-    if ip is not None and (
-        ip.is_private
-        or ip.is_loopback
-        or ip.is_link_local
-        or ip.is_multicast
-        or ip.is_reserved
-        or ip.is_unspecified
+        port = -1
+    if (
+        parsed.scheme.lower() != "https"
+        or not host
+        or parsed.username
+        or parsed.password
+        or "@" in parsed.netloc
+        or port not in (None, 443)
+        or parsed.query
+        or parsed.fragment
     ):
-        raise ValueError("URL host is not allowed")
+        raise ValueError("URL must be https, on the default port, and must not include credentials")
+    return raw, parsed
+
+
+def _normalize_api_url(value: Optional[str]) -> str:
+    """Accept only the public Cymulate API hosts listed in CYMULATE_API_URLS.
+
+    The API token or OAuth client secret is sent to this URL, so any other host
+    is refused.
+    """
+    _, parsed = _parse_https_url(value, required=True)
+    host = parsed.hostname.lower()
+    if host not in _CYMULATE_API_HOSTS or parsed.path not in ("", "/"):
+        raise ValueError(
+            "API URL must be one of: " + ", ".join(CYMULATE_API_URLS)
+        )
+    return f"https://{host}"
+
+
+def _normalize_mcp_url(value: Optional[str]) -> Optional[str]:
+    """Accept an MCP endpoint on a Cymulate API host or another cymulate.com host.
+
+    The API token is sent to this URL as the x-token header.
+    """
+    raw, parsed = _parse_https_url(value, required=False)
+    if raw is None:
+        return None
+    host = parsed.hostname.lower()
+    if host not in _CYMULATE_API_HOSTS and not host.endswith("." + _CYMULATE_DOMAIN):
+        raise ValueError("MCP server URL must be on a cymulate.com host")
     return raw
 
 
@@ -207,12 +236,12 @@ class CymulateIntegration(BaseSchema):
     @field_validator("api_url")
     @classmethod
     def validate_api_url(cls, value: str) -> str:
-        return _normalize_https_url(value, required=True)
+        return _normalize_api_url(value)
 
     @field_validator("mcp_url")
     @classmethod
     def validate_mcp_url(cls, value: Optional[str]) -> Optional[str]:
-        return _normalize_https_url(value, required=False)
+        return _normalize_mcp_url(value)
 
     @field_validator("ignore_ssl", mode="before")
     @classmethod
@@ -312,7 +341,8 @@ class CymulateService(BaseService):
             "description": (
                 "Cymulate API host for this tenant. "
                 "US: https://api.us-app.cymulate.com. "
-                "EU: https://api.app.cymulate.com."
+                "EU: https://api.app.cymulate.com. "
+                "Also accepted: https://us-api.cymulate.com, https://api.cymulate.com."
             ),
             "required": True,
         }
@@ -355,9 +385,9 @@ class CymulateService(BaseService):
                             "name": "mcp_url",
                             "type": "text/url",
                             "label": "MCP Server URL",
-                            "placeholder": "https://your-cymulate-mcp.example/mcp",
+                            "placeholder": "https://<mcp-host>.cymulate.com/mcp",
                             "description": (
-                                "Streamable HTTP endpoint of the Cymulate MCP server. "
+                                "Streamable HTTP endpoint of the Cymulate MCP server, on a cymulate.com host. "
                                 "The API token is sent as the x-token header. "
                                 "Leave blank to use the REST API only."
                             ),

@@ -16,6 +16,12 @@ from autobotAI_integrations import (
     SDKClient,
 )
 from autobotAI_integrations.models import IntegrationCategory
+from autobotAI_integrations.utils.llm_model_listing import (
+    fetch_model_rows,
+    openrouter_model_is_text,
+    report_from_live_fetch,
+    tested_models_from_details,
+)
 from autobotAI_integrations.utils.logging_config import logger
 
 
@@ -165,6 +171,19 @@ class OpenRouterService(AIBaseService):
             }
         except Exception:
             return {"error": "Details can not be fetched"}
+
+    def _list_live_text_models(self) -> List[str]:
+        rows = fetch_model_rows(f"{OPENROUTER_BASE_URL}/models", self.integration.api_key)
+        return [row.get("id") for row in rows if openrouter_model_is_text(row)]
+
+    def list_llm_models(self) -> dict:
+        return report_from_live_fetch(
+            integration_id=self.integration.accountId,
+            integration_type="openrouter",
+            tested_models=tested_models_from_details(self.get_integration_specific_details()),
+            live_source="openrouter.v1.models",
+            fetch=self._list_live_text_models,
+        )
 
     @staticmethod
     def ai_prompt_python_template():

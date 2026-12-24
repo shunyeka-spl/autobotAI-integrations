@@ -17,6 +17,12 @@ from autobotAI_integrations import (
     SDKClient,
 )
 from autobotAI_integrations.models import IntegrationCategory
+from autobotAI_integrations.utils.llm_model_listing import (
+    fetch_model_rows,
+    filter_text_to_text,
+    report_from_live_fetch,
+    tested_models_from_details,
+)
 from autobotAI_integrations.utils.logging_config import logger
 
 
@@ -90,6 +96,17 @@ class OpenAIService(AIBaseService):
             }
         except Exception as e:
             return {"error": "Details can not be fetched"}
+
+    def list_llm_models(self) -> dict:
+        return report_from_live_fetch(
+            integration_id=self.integration.accountId,
+            integration_type="openai",
+            tested_models=tested_models_from_details(self.get_integration_specific_details()),
+            live_source="openai.v1.models",
+            fetch=lambda: filter_text_to_text(
+                fetch_model_rows("https://api.openai.com/v1/models", self.integration.api_key)
+            ),
+        )
 
     @staticmethod
     def ai_prompt_python_template():

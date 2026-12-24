@@ -325,6 +325,73 @@ class AWSBedrockService(AIBaseService):
             logger.warn(f"Error fetching integration details: {e}")
             return {"error": "Details cannot be fetched"}
 
+    def _list_bedrock_inference_profiles(self, bedrock) -> List[str]:
+        from autobotAI_integrations.utils.llm_model_listing import bedrock_profile_is_text
+
+        profiles: List[str] = []
+        token = None
+        while True:
+            kwargs = {"typeEquals": "SYSTEM_DEFINED"}
+            if token:
+                kwargs["nextToken"] = token
+            response = bedrock.list_inference_profiles(**kwargs)
+            for profile in response.get("inferenceProfileSummaries", []) or []:
+                profile_id = profile.get("inferenceProfileId")
+                if profile_id and bedrock_profile_is_text(profile_id):
+                    profiles.append(profile_id)
+            token = response.get("nextToken")
+            if not token:
+                break
+        return profiles
+
+    def _list_bedrock_foundation_models(self, bedrock) -> List[str]:
+        from autobotAI_integrations.utils.llm_model_listing import bedrock_foundation_is_text
+
+        try:
+            response = bedrock.list_foundation_models(byOutputModality="TEXT")
+        except Exception:
+            response = bedrock.list_foundation_models()
+        models = []
+        for summary in response.get("modelSummaries", []) or []:
+            if isinstance(summary, dict) and bedrock_foundation_is_text(summary):
+                model_id = summary.get("modelId")
+                if model_id:
+                    models.append(model_id)
+        return models
+
+    def list_llm_models(self) -> dict:
+        from autobotAI_integrations.utils.llm_model_listing import (
+            build_llm_model_report,
+            tested_models_from_details,
+            unique_ids,
+        )
+
+        tested = tested_models_from_details(self.get_integration_specific_details())
+        try:
+            bedrock = self._get_aws_client("bedrock")
+            available = unique_ids(
+                self._list_bedrock_inference_profiles(bedrock)
+                + self._list_bedrock_foundation_models(bedrock)
+            )
+            return build_llm_model_report(
+                integration_id=self.integration.accountId,
+                integration_type="aws_bedrock",
+                tested_models=tested,
+                available_models=available,
+                live_supported=True,
+                live_source="bedrock.list_inference_profiles+list_foundation_models",
+            )
+        except Exception as e:
+            logger.warn(f"AWS Bedrock live model listing failed: {e}")
+            return build_llm_model_report(
+                integration_id=self.integration.accountId,
+                integration_type="aws_bedrock",
+                tested_models=tested,
+                live_supported=True,
+                live_source="bedrock.list_inference_profiles+list_foundation_models",
+                live_error=str(e),
+            )
+
     @staticmethod
     def get_forms():
         return {

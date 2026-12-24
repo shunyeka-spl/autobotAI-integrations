@@ -47,6 +47,61 @@ class PerplexityService(BaseService):
         except Exception as e:
             return {"error": "Details can not be fetched"}
 
+    def list_llm_models(self) -> dict:
+        from autobotAI_integrations.utils.llm_model_listing import (
+            build_llm_model_report,
+            filter_text_to_text,
+            tested_models_from_details,
+        )
+
+        tested = tested_models_from_details(self.get_integration_specific_details())
+        try:
+            response = requests.get(
+                "https://api.perplexity.ai/models",
+                headers={"Authorization": f"Bearer {self.integration.api_key}"},
+                timeout=20,
+            )
+            if response.status_code == 404:
+                return build_llm_model_report(
+                    integration_id=self.integration.accountId,
+                    integration_type="perplexity",
+                    tested_models=tested,
+                    live_supported=False,
+                    live_reason=(
+                        "Perplexity does not expose a models list this integration can read. "
+                        "tested_models is the catalog autobotAI lists."
+                    ),
+                )
+            response.raise_for_status()
+            payload = response.json() if response.content else {}
+            data = payload.get("data") if isinstance(payload, dict) else payload
+            ids = []
+            for item in data or []:
+                if isinstance(item, dict):
+                    ids.append(item.get("id") or item.get("name"))
+                else:
+                    ids.append(item)
+            return build_llm_model_report(
+                integration_id=self.integration.accountId,
+                integration_type="perplexity",
+                tested_models=tested,
+                available_models=filter_text_to_text(ids),
+                live_supported=True,
+                live_source="perplexity.models",
+            )
+        except Exception as e:
+            return build_llm_model_report(
+                integration_id=self.integration.accountId,
+                integration_type="perplexity",
+                tested_models=tested,
+                live_supported=False,
+                live_reason=(
+                    "Perplexity live model listing is not available for this account. "
+                    "tested_models is the catalog autobotAI lists."
+                ),
+                live_error=str(e),
+            )
+
     def _test_integration(self) -> dict:
         response = requests.post(
             "https://api.perplexity.ai/chat/completions",

@@ -91,6 +91,47 @@ class OpenAIService(AIBaseService):
         except Exception as e:
             return {"error": "Details can not be fetched"}
 
+    def list_llm_models(self) -> dict:
+        from autobotAI_integrations.utils.llm_model_listing import (
+            build_llm_model_report,
+            filter_text_to_text,
+            tested_models_from_details,
+        )
+
+        tested = tested_models_from_details(self.get_integration_specific_details())
+        try:
+            response = requests.get(
+                "https://api.openai.com/v1/models",
+                headers={"Authorization": f"Bearer {self.integration.api_key}"},
+                timeout=20,
+            )
+            response.raise_for_status()
+            payload = response.json() if response.content else {}
+            ids = [
+                item.get("id")
+                for item in (payload.get("data") or [])
+                if isinstance(item, dict)
+            ]
+            available = filter_text_to_text(ids)
+            return build_llm_model_report(
+                integration_id=self.integration.accountId,
+                integration_type="openai",
+                tested_models=tested,
+                available_models=available,
+                live_supported=True,
+                live_source="openai.v1.models",
+            )
+        except Exception as e:
+            logger.warn(f"OpenAI live model listing failed: {e}")
+            return build_llm_model_report(
+                integration_id=self.integration.accountId,
+                integration_type="openai",
+                tested_models=tested,
+                live_supported=True,
+                live_source="openai.v1.models",
+                live_error=str(e),
+            )
+
     @staticmethod
     def ai_prompt_python_template():
         current_directory = Path(__file__).resolve().parent

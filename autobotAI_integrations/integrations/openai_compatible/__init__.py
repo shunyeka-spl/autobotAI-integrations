@@ -333,6 +333,53 @@ class OpenAICompatibleService(AIBaseService):
             "embedding_models": models,
         }
 
+    def list_llm_models(self) -> dict:
+        from autobotAI_integrations.utils.llm_model_listing import (
+            build_llm_model_report,
+            filter_text_to_text,
+            unique_ids,
+        )
+
+        configured = parse_model_list(self.integration.models)
+        discovered: List[str] = []
+        live_error = None
+        try:
+            discovered = self._fetch_gateway_models()
+        except Exception as e:
+            live_error = str(e)
+            logger.info("openai_compatible: live /models listing failed: %s", e)
+        available = filter_text_to_text(unique_ids(configured + discovered))
+        if discovered:
+            return build_llm_model_report(
+                integration_id=self.integration.accountId,
+                integration_type="openai_compatible",
+                tested_models=configured,
+                available_models=available,
+                live_supported=True,
+                live_source="openai_compatible.models",
+            )
+        if configured:
+            return build_llm_model_report(
+                integration_id=self.integration.accountId,
+                integration_type="openai_compatible",
+                tested_models=configured,
+                available_models=filter_text_to_text(configured),
+                live_supported=False,
+                live_reason=(
+                    "This gateway did not return a /models list. "
+                    "available_models is the Models field configured on the integration."
+                ),
+                live_error=live_error,
+            )
+        return build_llm_model_report(
+            integration_id=self.integration.accountId,
+            integration_type="openai_compatible",
+            tested_models=[],
+            live_supported=True,
+            live_source="openai_compatible.models",
+            live_error=live_error or "The gateway's /models endpoint returned nothing.",
+        )
+
     @staticmethod
     def ai_prompt_python_template():
         current_directory = Path(__file__).resolve().parent

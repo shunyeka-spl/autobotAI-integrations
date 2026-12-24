@@ -185,6 +185,44 @@ class BaseService:
     def get_integration_specific_details(self) -> dict:
         return {}
 
+    def list_llm_models(self) -> dict:
+        """Tested catalog vs live models for this account.
+
+        Default: report the extras catalog as tested, and say live listing is
+        not available. LLM integrations override this when the provider can
+        be asked with the credentials this integration stores.
+        """
+        from autobotAI_integrations.utils.llm_model_listing import (
+            build_llm_model_report,
+            tested_models_from_details,
+        )
+
+        details = {}
+        try:
+            details = self.get_integration_specific_details() or {}
+        except Exception:
+            details = {}
+        tested = tested_models_from_details(details if isinstance(details, dict) else {})
+        integration_type = ""
+        try:
+            integration_type = self.get_integration_type()
+        except Exception:
+            integration_type = getattr(self.integration, "cspName", "") or ""
+        return build_llm_model_report(
+            integration_id=getattr(self.integration, "accountId", None),
+            integration_type=integration_type,
+            tested_models=tested,
+            live_supported=False,
+            live_reason=(
+                "This integration cannot list live models from the provider."
+                if not tested
+                else (
+                    "This integration cannot list live models from the provider. "
+                    "tested_models is the catalog autobotAI lists."
+                )
+            ),
+        )
+
     @classmethod
     def get_integration_type(cls):
         system_os = platform.system()

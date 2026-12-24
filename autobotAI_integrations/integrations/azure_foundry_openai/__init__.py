@@ -125,6 +125,26 @@ class AzureOpenAIService(AIBaseService):
         except Exception as e:
             return {"error": "Details can not be fetched"}
 
+    def list_llm_models(self) -> dict:
+        from autobotAI_integrations.utils.llm_model_listing import (
+            build_llm_model_report,
+            tested_models_from_details,
+        )
+
+        tested = tested_models_from_details(self.get_integration_specific_details())
+        configured = (self.integration.test_model or "").strip() or None
+        return build_llm_model_report(
+            integration_id=self.integration.accountId,
+            integration_type="azure_foundry_openai",
+            tested_models=tested,
+            live_supported=False,
+            live_reason=(
+                "This Azure Foundry integration stores an endpoint and API key only. "
+                "It cannot list deployed models. Use a deployment name from the Azure portal."
+            ),
+            extra={"configured_deployment": configured} if configured else None,
+        )
+
     @staticmethod
     def ai_prompt_python_template():
         current_directory = Path(__file__).resolve().parent

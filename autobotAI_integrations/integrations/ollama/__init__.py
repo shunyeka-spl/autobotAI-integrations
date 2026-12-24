@@ -117,6 +117,33 @@ class OllamaService(AIBaseService):
         except Exception:
             return {"error": "Details can not be fetched"}
 
+    def list_llm_models(self) -> dict:
+        from autobotAI_integrations.utils.llm_model_listing import (
+            build_llm_model_report,
+            filter_text_to_text,
+            tested_models_from_details,
+        )
+
+        details = self.get_integration_specific_details()
+        available = filter_text_to_text(tested_models_from_details(details))
+        if isinstance(details, dict) and details.get("error"):
+            return build_llm_model_report(
+                integration_id=self.integration.accountId,
+                integration_type="ollama",
+                tested_models=[],
+                live_supported=True,
+                live_source="ollama.list",
+                live_error=str(details.get("error")),
+            )
+        return build_llm_model_report(
+            integration_id=self.integration.accountId,
+            integration_type="ollama",
+            tested_models=[],
+            available_models=available,
+            live_supported=True,
+            live_source="ollama.list",
+        )
+
     @classmethod
     def get_details(cls):
         return {

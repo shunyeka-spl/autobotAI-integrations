@@ -12,6 +12,7 @@ from autobotAI_integrations.models import (
 )
 from autobotAI_integrations.payload_schema import PayloadTask
 from autobotAI_integrations.utils import list_of_unique_elements
+from autobotAI_integrations.utils.host_validation import normalize_choice
 
 RAPID7_REGIONS = ["us", "eu", "ap", "ca", "au", "jp"]
 
@@ -37,6 +38,13 @@ class Rapid7Integration(BaseSchema):
         if v is None or not isinstance(v, str) or v.strip() == "":
             raise ValueError("api_key is required and cannot be empty or whitespace-only")
         return v.strip()
+
+    @field_validator("region", mode="before")
+    @classmethod
+    def validate_region(cls, v: Optional[str]) -> str:
+        # The region is placed into https://{region}.api.insight.rapid7.com along
+        # with the X-Api-Key header, so only the documented regions are accepted.
+        return normalize_choice(v, "region", RAPID7_REGIONS, default="us")
 
 
 class Rapid7Client:

@@ -24,6 +24,14 @@ from autobotAI_integrations.models import (
 )
 from autobotAI_integrations.utils.aws_region import resolve_aws_sub_integration_region
 from autobotAI_integrations.utils.boto3_helper import Boto3Helper
+from autobotAI_integrations.utils.llm_model_listing import (
+    bedrock_foundation_is_text,
+    bedrock_model_key,
+    bedrock_profile_is_text,
+    dedupe_bedrock_models,
+    report_from_live_fetch,
+    tested_models_from_details,
+)
 from autobotAI_integrations.utils.logging_config import logger
 
 
@@ -225,48 +233,13 @@ class AWSBedrockService(AIBaseService):
 
     def get_integration_specific_details(self) -> dict:
         try:
-            bedrock = self._get_aws_client("bedrock")
+            # Unusable credentials must still surface as an error here.
+            self._get_aws_client("bedrock")
             prefix = (
                 "apac."
                 if (self.integration.region or "").startswith("ap-")
                 else ("eu." if (self.integration.region or "").startswith("eu-") else "us.")
             )
-
-            models = []
-            # 1. Dynamically fetch system inference profiles available for this region
-            try:
-                profiles_res = bedrock.list_inference_profiles(typeEquals="SYSTEM_DEFINED")
-                for p in profiles_res.get("inferenceProfileSummaries", []):
-                    pid = p.get("inferenceProfileId")
-                    if pid and not any(
-                        x in pid.lower()
-                        for x in [
-                            "fable",
-                            "claude-3",
-                            "claude-v2",
-                            "claude-instant",
-                            "nova-pro",
-                            "nova-micro",
-                            "embed",
-                            "upscale",
-                            "inpaint",
-                            "outpaint",
-                            "canvas",
-                            "reel",
-                            "style",
-                            "erase",
-                            "search-replace",
-                            "sonic",
-                            "pegasus",
-                            "marengo",
-                            "video",
-                        ]
-                    ):
-                        models.append(pid)
-            except Exception as e:
-                logger.warn(
-                    f"Error listing inference profiles in {self.integration.region}: {e}"
-                )
 
             default_top_models = [
                 "global.anthropic.claude-opus-5-5",
@@ -326,8 +299,6 @@ class AWSBedrockService(AIBaseService):
             return {"error": "Details cannot be fetched"}
 
     def _list_bedrock_inference_profiles(self, bedrock) -> List[str]:
-        from autobotAI_integrations.utils.llm_model_listing import bedrock_profile_is_text
-
         profiles: List[str] = []
         token = None
         for _ in range(20):
@@ -345,8 +316,6 @@ class AWSBedrockService(AIBaseService):
         return profiles
 
     def _list_bedrock_foundation_models(self, bedrock) -> List[str]:
-        from autobotAI_integrations.utils.llm_model_listing import bedrock_foundation_is_text
-
         try:
             response = bedrock.list_foundation_models(byOutputModality="TEXT")
         except Exception:
@@ -359,40 +328,22 @@ class AWSBedrockService(AIBaseService):
                     models.append(model_id)
         return models
 
-    def list_llm_models(self) -> dict:
-        from autobotAI_integrations.utils.llm_model_listing import (
-            bedrock_model_key,
-            build_llm_model_report,
-            dedupe_bedrock_models,
-            tested_models_from_details,
+    def _list_live_text_models(self) -> List[str]:
+        bedrock = self._get_aws_client("bedrock")
+        return dedupe_bedrock_models(
+            self._list_bedrock_inference_profiles(bedrock)
+            + self._list_bedrock_foundation_models(bedrock)
         )
 
-        tested = tested_models_from_details(self.get_integration_specific_details())
-        try:
-            bedrock = self._get_aws_client("bedrock")
-            available = dedupe_bedrock_models(
-                self._list_bedrock_inference_profiles(bedrock)
-                + self._list_bedrock_foundation_models(bedrock)
-            )
-            return build_llm_model_report(
-                integration_id=self.integration.accountId,
-                integration_type="aws_bedrock",
-                tested_models=tested,
-                available_models=available,
-                live_supported=True,
-                live_source="bedrock.list_inference_profiles+list_foundation_models",
-                match_key=bedrock_model_key,
-            )
-        except Exception as e:
-            logger.warn(f"AWS Bedrock live model listing failed: {e}")
-            return build_llm_model_report(
-                integration_id=self.integration.accountId,
-                integration_type="aws_bedrock",
-                tested_models=tested,
-                live_supported=True,
-                live_source="bedrock.list_inference_profiles+list_foundation_models",
-                live_error=str(e),
-            )
+    def list_llm_models(self) -> dict:
+        return report_from_live_fetch(
+            integration_id=self.integration.accountId,
+            integration_type="aws_bedrock",
+            tested_models=tested_models_from_details(self.get_integration_specific_details()),
+            live_source="bedrock.list_inference_profiles+list_foundation_models",
+            fetch=self._list_live_text_models,
+            match_key=bedrock_model_key,
+        )
 
     @staticmethod
     def get_forms():

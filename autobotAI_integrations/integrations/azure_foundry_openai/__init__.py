@@ -3,6 +3,7 @@ import os
 from typing import List, Optional, Dict, Any
 from pathlib import Path
 
+import requests
 from pydantic import Field, field_validator
 
 from autobotAI_integrations import (
@@ -18,7 +19,16 @@ from autobotAI_integrations import (
     list_of_unique_elements,
 )
 from autobotAI_integrations.models import IntegrationCategory
+from autobotAI_integrations.utils.llm_model_listing import (
+    build_llm_model_report,
+    id_looks_non_text,
+    tested_models_from_details,
+)
 from autobotAI_integrations.utils.logging_config import logger
+
+# Microsoft moved deployment listing to the management API, which needs an Entra
+# token. These older versions are the ones reported to still answer an API key.
+_DEPLOYMENT_LIST_API_VERSIONS = ("2023-03-15-preview", "2022-12-01")
 
 
 class AzureFoundryOpenAIIntegration(BaseSchema):
@@ -125,89 +135,80 @@ class AzureOpenAIService(AIBaseService):
         except Exception as e:
             return {"error": "Details can not be fetched"}
 
-    def _list_azure_deployments(self):
-        """Deployment names from the data plane, or None when listing is unavailable."""
-        import requests
-        from urllib.parse import quote
-
-        from autobotAI_integrations.utils.llm_model_listing import id_looks_non_text
-
-        endpoint = (self.integration.azure_endpoint or "").rstrip("/")
-        if not endpoint.startswith("https://"):
-            return None
-        version = (self.integration.azure_api_version or "v1").strip() or "v1"
-        headers = {"api-key": self.integration.api_key or ""}
-        urls = [f"{endpoint}/openai/deployments?api-version={quote(version, safe='')}"]
-        if version != "2024-10-21":
-            urls.append(f"{endpoint}/openai/deployments?api-version=2024-10-21")
-        for url in urls:
+    def _list_azure_deployments(self) -> Optional[List[Dict[str, str]]]:
+        """Text deployments as {"deployment", "model"}, or None when listing is unavailable."""
+        for version in _DEPLOYMENT_LIST_API_VERSIONS:
             try:
-                response = requests.get(url, headers=headers, timeout=20)
-                if response.status_code >= 400 or not response.content:
+                response = requests.get(
+                    f"{self.integration.azure_endpoint}/openai/deployments",
+                    params={"api-version": version},
+                    headers={"api-key": self.integration.api_key or ""},
+                    timeout=10,
+                    # requests forwards a custom api-key header across redirects.
+                    allow_redirects=False,
+                )
+                if response.status_code != 200:
+                    logger.info(
+                        "Azure Foundry deployment listing returned HTTP %s for api-version %s",
+                        response.status_code,
+                        version,
+                    )
                     continue
-                payload = response.json()
+                rows = response.json().get("data")
             except Exception as e:
-                logger.warn(f"Azure Foundry deployment listing failed: {e}")
+                logger.warning(f"Azure Foundry deployment listing failed: {e}")
                 continue
-            rows = None
-            if isinstance(payload, dict):
-                rows = payload.get("data")
-                if rows is None:
-                    rows = payload.get("value")
-            elif isinstance(payload, list):
-                rows = payload
-            if not isinstance(rows, list):
-                continue
-            names = []
-            for item in rows:
-                if not isinstance(item, dict):
-                    continue
-                status = str(item.get("status") or "").lower()
-                if status and status not in ("succeeded", "running"):
-                    continue
-                name = item.get("id") or item.get("name")
-                model = item.get("model") or name
-                if isinstance(model, dict):
-                    model = model.get("name") or model.get("id") or name
-                if not isinstance(name, str) or not name.strip():
-                    continue
-                if model and id_looks_non_text(str(model)):
-                    continue
-                names.append(name.strip())
-            return names
+            if isinstance(rows, list):
+                return self._text_deployments(rows)
         return None
 
-    def list_llm_models(self) -> dict:
-        from autobotAI_integrations.utils.llm_model_listing import (
-            build_llm_model_report,
-            tested_models_from_details,
-        )
+    @staticmethod
+    def _text_deployments(rows: list) -> List[Dict[str, str]]:
+        deployments = []
+        for row in rows:
+            if not isinstance(row, dict) or not row.get("id"):
+                continue
+            if row.get("status") and row["status"] != "succeeded":
+                continue
+            name = str(row["id"])
+            model = str(row.get("model") or name)
+            if not id_looks_non_text(model):
+                deployments.append({"deployment": name, "model": model})
+        return deployments
 
+    def list_llm_models(self) -> dict:
         tested = tested_models_from_details(self.get_integration_specific_details())
-        configured = (self.integration.test_model or "").strip() or None
-        extra = {"configured_deployment": configured} if configured else None
+        configured = (self.integration.test_model or "").strip()
+        extra: Dict[str, Any] = {"configured_deployment": configured} if configured else {}
         deployments = self._list_azure_deployments()
-        if deployments is not None:
+        if deployments is None:
             return build_llm_model_report(
                 integration_id=self.integration.accountId,
                 integration_type="azure_foundry_openai",
                 tested_models=tested,
-                available_models=deployments,
-                live_supported=True,
-                live_source="azure.openai.deployments",
+                live_supported=False,
+                live_reason=(
+                    "This Azure Foundry account did not return a deployment list "
+                    "with the stored endpoint and API key. Use a deployment name "
+                    "from the Azure portal."
+                ),
                 extra=extra,
             )
+        # Calls use the deployment name, which the customer picks freely, while
+        # the catalog holds model names. Compare on the model behind each name.
+        model_by_deployment = {
+            item["deployment"].lower(): item["model"].lower() for item in deployments
+        }
+        extra["deployments"] = deployments
         return build_llm_model_report(
             integration_id=self.integration.accountId,
             integration_type="azure_foundry_openai",
             tested_models=tested,
-            live_supported=False,
-            live_reason=(
-                "This Azure Foundry account did not return a deployment list "
-                "with the stored endpoint and API key. Use a deployment name "
-                "from the Azure portal."
-            ),
+            available_models=[item["deployment"] for item in deployments],
+            live_supported=True,
+            live_source="azure.openai.deployments",
             extra=extra,
+            match_key=lambda name: model_by_deployment.get(name.lower(), name.lower()),
         )
 
     @staticmethod

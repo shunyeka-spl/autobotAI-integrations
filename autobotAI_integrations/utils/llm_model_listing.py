@@ -10,12 +10,15 @@ from __future__ import annotations
 
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence
 
+import requests
+
+from autobotAI_integrations.utils.logging_config import logger
+
 
 # Tokens that mark a model as not text-to-text. Matching is substring, case
 # insensitive, on the model id.
 _NON_TEXT_ID_TOKENS = (
     "embed",
-    "embedding",
     "whisper",
     "tts",
     "dall-e",
@@ -26,30 +29,30 @@ _NON_TEXT_ID_TOKENS = (
     "audio",
     "sora",
     "image",
-    "imagen",
     "similarity",
     "search-preview",
     "babbage",
     "davinci",
-    "tts-",
-    "gpt-image",
 )
 
 LIVE_LIST_FAILED = "Live model listing failed."
 AVAILABLE_MODEL_LIMIT = 100
 
-_BEDROCK_GEO_PREFIXES = ("global.", "us-gov.", "us.", "eu.", "apac.")
+_BEDROCK_GEO_PREFIXES = (
+    "global.",
+    "us-gov.",
+    "us.",
+    "eu.",
+    "apac.",
+    "jp.",
+    "au.",
+    "in.",
+    "ca.",
+)
 
-
-# Bedrock ids that are not chat / text-to-text. Kept in one place so extras
-# filtering and live listing stay aligned.
-BEDROCK_NON_TEXT_TOKENS = (
-    "fable",
-    "claude-3",
-    "claude-v2",
-    "claude-instant",
-    "nova-pro",
-    "nova-micro",
+# Bedrock ids that are not chat / text-to-text. Only modality belongs here: a
+# text model the catalog leaves out must still show as available.
+_BEDROCK_NON_TEXT_TOKENS = (
     "embed",
     "upscale",
     "inpaint",
@@ -64,8 +67,7 @@ BEDROCK_NON_TEXT_TOKENS = (
     "marengo",
     "video",
     "titan-image",
-    "titan-embed",
-    "stable-diffusion",
+    "stable-",
     "stability.",
 )
 
@@ -130,16 +132,8 @@ def dedupe_bedrock_models(model_ids: Iterable[Any]) -> List[str]:
     return out
 
 
-def perplexity_model_key(model_id: str) -> str:
-    """Chat ids are bare (`sonar`); the Agent API list uses `perplexity/sonar`."""
-    lowered = (model_id or "").strip().lower()
-    if lowered.startswith("perplexity/"):
-        return lowered.split("/", 1)[1]
-    return lowered
-
-
 def bedrock_profile_is_text(profile_id: str) -> bool:
-    return bool(profile_id) and not id_looks_non_text(profile_id, BEDROCK_NON_TEXT_TOKENS)
+    return bool(profile_id) and not id_looks_non_text(profile_id, _BEDROCK_NON_TEXT_TOKENS)
 
 
 def bedrock_foundation_is_text(summary: Dict[str, Any]) -> bool:
@@ -156,25 +150,22 @@ def bedrock_foundation_is_text(summary: Dict[str, Any]) -> bool:
 
 
 def openrouter_model_is_text(item: Dict[str, Any]) -> bool:
-    model_id = str(item.get("id") or "")
-    if not is_text_to_text_id(model_id):
+    if not is_text_to_text_id(str(item.get("id") or "")):
         return False
-    architecture = item.get("architecture") if isinstance(item.get("architecture"), dict) else {}
-    outputs = [
-        str(value).lower()
-        for value in (architecture.get("output_modalities") or architecture.get("modality") or [])
-        if not isinstance(architecture.get("modality"), str)
-    ]
-    modality = architecture.get("modality")
-    if isinstance(modality, str) and modality:
-        # OpenRouter uses values like "text->text" or "text+image->text".
-        if "->" in modality:
-            outputs = [part.strip() for part in modality.split("->", 1)[-1].replace("+", " ").split()]
-        else:
-            outputs = [modality.lower()]
-    if outputs and "text" not in outputs:
-        return False
-    return True
+    # OpenRouter describes modality as "text->text" or "text+image->text".
+    modality = str((item.get("architecture") or {}).get("modality") or "")
+    return not modality or "text" in modality.split("->")[-1]
+
+
+def fetch_model_rows(url: str, api_key: Optional[str]) -> List[Dict[str, Any]]:
+    """Rows of an OpenAI-style ``GET /models`` reply. Raises when the call fails."""
+    response = requests.get(
+        url,
+        headers={"Authorization": f"Bearer {api_key}"},
+        timeout=20,
+    )
+    response.raise_for_status()
+    return [row for row in response.json().get("data") or [] if isinstance(row, dict)]
 
 
 def build_llm_model_report(
@@ -186,7 +177,7 @@ def build_llm_model_report(
     live_supported: bool,
     live_source: Optional[str] = None,
     live_reason: Optional[str] = None,
-    live_error: Optional[str] = None,
+    live_failed: bool = False,
     extra: Optional[Dict[str, Any]] = None,
     match_key: Optional[Callable[[str], str]] = None,
 ) -> Dict[str, Any]:
@@ -206,10 +197,10 @@ def build_llm_model_report(
         report["live_listing"]["source"] = live_source
     if live_reason:
         report["live_listing"]["reason"] = live_reason
-    if live_error:
-        # Provider exception text can include hosts, account ids, or URLs.
+    if live_failed:
+        # Callers log the exception. Its text can include hosts, account ids, or URLs.
         report["live_listing"]["error"] = LIVE_LIST_FAILED
-    if live_supported and not live_error:
+    if live_supported and not live_failed:
         tested_keys = {key_for(item) for item in tested}
         available_keys = {key_for(item) for item in available}
         available_not_tested = [
@@ -243,3 +234,32 @@ def build_llm_model_report(
     if extra:
         report.update(extra)
     return report
+
+
+def report_from_live_fetch(
+    *,
+    integration_id: Optional[str],
+    integration_type: str,
+    tested_models: Sequence[str],
+    live_source: str,
+    fetch: Callable[[], Sequence[str]],
+    match_key: Optional[Callable[[str], str]] = None,
+) -> Dict[str, Any]:
+    """Report for a provider that can list models; a failed fetch keeps the catalog."""
+    available: Sequence[str] = []
+    live_failed = False
+    try:
+        available = fetch()
+    except Exception as e:
+        logger.warning(f"{integration_type} live model listing failed: {e}")
+        live_failed = True
+    return build_llm_model_report(
+        integration_id=integration_id,
+        integration_type=integration_type,
+        tested_models=tested_models,
+        available_models=available,
+        live_supported=True,
+        live_source=live_source,
+        live_failed=live_failed,
+        match_key=match_key,
+    )

@@ -30,6 +30,10 @@ from autobotAI_integrations.integration_schema import (
 from autobotAI_integrations.models import *
 from autobotAI_integrations.open_api_schema import MCPServerAction, OpenAPIAction
 from autobotAI_integrations.payload_schema import PayloadTask, Payload, Param
+from autobotAI_integrations.utils.llm_model_listing import (
+    build_llm_model_report,
+    tested_models_from_details,
+)
 from autobotAI_integrations.utils.logging_config import logger
 from autobotAI_integrations.utils import (
     list_of_unique_elements,
@@ -192,12 +196,6 @@ class BaseService:
         not available. LLM integrations override this when the provider can
         be asked with the credentials this integration stores.
         """
-        from autobotAI_integrations.models import IntegrationCategory
-        from autobotAI_integrations.utils.llm_model_listing import (
-            build_llm_model_report,
-            tested_models_from_details,
-        )
-
         category = getattr(self.integration, "category", None)
         if category and str(category) != IntegrationCategory.AI.value:
             return build_llm_model_report(

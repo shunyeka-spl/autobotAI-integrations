@@ -34,6 +34,11 @@ from autobotAI_integrations import (
     SDKCreds,
 )
 from autobotAI_integrations.models import IntegrationCategory
+from autobotAI_integrations.utils.llm_model_listing import (
+    build_llm_model_report,
+    filter_text_to_text,
+    unique_ids,
+)
 from autobotAI_integrations.utils.logging_config import logger
 
 DEFAULT_AUTH_HEADER = "Authorization"
@@ -334,19 +339,11 @@ class OpenAICompatibleService(AIBaseService):
         }
 
     def list_llm_models(self) -> dict:
-        from autobotAI_integrations.utils.llm_model_listing import (
-            build_llm_model_report,
-            filter_text_to_text,
-            unique_ids,
-        )
-
         configured = parse_model_list(self.integration.models)
         discovered: List[str] = []
-        live_error = None
         try:
             discovered = self._fetch_gateway_models()
         except Exception as e:
-            live_error = str(e)
             logger.info("openai_compatible: live /models listing failed: %s", e)
         # Canvas extras are the configured Models field plus discovered ids.
         tested = unique_ids(configured + discovered) if discovered else configured
@@ -370,7 +367,6 @@ class OpenAICompatibleService(AIBaseService):
                     "This gateway did not return a /models list. "
                     "available_models is the Models field configured on the integration."
                 ),
-                live_error=live_error,
             )
         return build_llm_model_report(
             integration_id=self.integration.accountId,
@@ -378,7 +374,7 @@ class OpenAICompatibleService(AIBaseService):
             tested_models=[],
             live_supported=True,
             live_source="openai_compatible.models",
-            live_error=live_error or "The gateway's /models endpoint returned nothing.",
+            live_failed=True,
         )
 
     @staticmethod

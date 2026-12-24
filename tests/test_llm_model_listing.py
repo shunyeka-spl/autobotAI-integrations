@@ -8,10 +8,19 @@ from autobotAI_integrations.integrations.azure_foundry_openai import (
     AzureFoundryOpenAIIntegration,
     AzureOpenAIService,
 )
+from autobotAI_integrations.integrations.ollama import OllamaIntegration, OllamaService
 from autobotAI_integrations.integrations.openai import OpenAIIntegration, OpenAIService
+from autobotAI_integrations.integrations.openai_compatible import (
+    OpenAICompatibleIntegration,
+    OpenAICompatibleService,
+)
 from autobotAI_integrations.integrations.openrouter import (
     OpenRouterIntegration,
     OpenRouterService,
+)
+from autobotAI_integrations.integrations.perplexity import (
+    PerplexityIntegration,
+    PerplexityService,
 )
 from autobotAI_integrations.utils.llm_model_listing import (
     bedrock_foundation_is_text,
@@ -78,7 +87,7 @@ def test_openai_lists_live_text_models(monkeypatch):
             }
 
     monkeypatch.setattr(
-        "autobotAI_integrations.integrations.openai.requests.get",
+        "requests.get",
         lambda *args, **kwargs: _Resp(),
     )
     report = service.list_llm_models()
@@ -90,38 +99,66 @@ def test_openai_lists_live_text_models(monkeypatch):
     assert extras["models"] == report["tested_models"]
 
 
-def test_azure_foundry_lists_deployments_when_the_data_plane_allows_it(monkeypatch):
-    integration = AzureFoundryOpenAIIntegration(
-        userId="u",
-        cspName="azure_foundry_openai",
-        alias="azure",
-        api_key="k",
-        azure_endpoint="https://example.openai.azure.com/",
-        test_model="gpt-4o-mini",
-        accountId="acct-azure",
+class _JsonResponse:
+    content = b"{}"
+
+    def __init__(self, payload, status_code=200):
+        self._payload = payload
+        self.status_code = status_code
+
+    def raise_for_status(self):
+        return None
+
+    def json(self):
+        return self._payload
+
+
+def _azure_service():
+    return AzureOpenAIService(
+        ctx={},
+        integration=AzureFoundryOpenAIIntegration(
+            userId="u",
+            cspName="azure_foundry_openai",
+            alias="azure",
+            api_key="k",
+            azure_endpoint="https://example.openai.azure.com/",
+            test_model="chat-prod",
+            accountId="acct-azure",
+        ),
     )
-    service = AzureOpenAIService(ctx={}, integration=integration)
 
-    class _Resp:
-        status_code = 200
-        content = b"{}"
 
-        def json(self):
-            return {
-                "data": [
-                    {"id": "chat-prod", "model": "gpt-4o-mini", "status": "succeeded"},
-                    {"id": "embed-prod", "model": "text-embedding-3-small", "status": "succeeded"},
-                ]
-            }
-
-    monkeypatch.setattr(
-        "requests.get",
-        lambda *args, **kwargs: _Resp(),
-    )
-    report = service.list_llm_models()
+def test_azure_foundry_matches_deployments_on_the_model_behind_them(monkeypatch):
+    rows = [
+        {"id": "chat-prod", "model": "gpt-5.4", "status": "succeeded"},
+        {"id": "embed-prod", "model": "text-embedding-3-small", "status": "succeeded"},
+        {"id": "broken", "model": "gpt-5", "status": "failed"},
+    ]
+    monkeypatch.setattr("requests.get", lambda *a, **k: _JsonResponse({"data": rows}))
+    report = _azure_service().list_llm_models()
     assert report["live_listing"]["supported"] is True
     assert report["available_models"] == ["chat-prod"]
-    assert report["configured_deployment"] == "gpt-4o-mini"
+    assert report["deployments"] == [{"deployment": "chat-prod", "model": "gpt-5.4"}]
+    assert "gpt-5.4" not in report["tested_not_available"]
+    assert "gpt-5" in report["tested_not_available"]
+    assert report["available_not_tested"] == []
+    assert report["configured_deployment"] == "chat-prod"
+
+
+def test_azure_foundry_tries_the_next_api_version_and_never_follows_redirects(monkeypatch):
+    calls = []
+
+    def _get(url, **kwargs):
+        calls.append(kwargs)
+        if len(calls) == 1:
+            return _JsonResponse({}, status_code=302)
+        return _JsonResponse({"data": [{"id": "chat-prod", "model": "gpt-5.4"}]})
+
+    monkeypatch.setattr("requests.get", _get)
+    report = _azure_service().list_llm_models()
+    assert report["available_models"] == ["chat-prod"]
+    assert len(calls) == 2
+    assert all(call["allow_redirects"] is False for call in calls)
 
 
 def test_azure_foundry_reports_when_deployments_cannot_be_listed(monkeypatch):
@@ -219,7 +256,7 @@ def test_openrouter_lists_live_text_models(monkeypatch):
             }
 
     monkeypatch.setattr(
-        "autobotAI_integrations.integrations.openrouter.requests.get",
+        "requests.get",
         lambda *args, **kwargs: _Resp(),
     )
     report = service.list_llm_models()
@@ -241,7 +278,7 @@ def test_live_error_does_not_include_provider_exception_text(monkeypatch):
         raise RuntimeError("401 from https://gateway.internal:8443 key=sk-secret")
 
     monkeypatch.setattr(
-        "autobotAI_integrations.integrations.openai.requests.get",
+        "requests.get",
         _boom,
     )
     report = service.list_llm_models()
@@ -250,44 +287,128 @@ def test_live_error_does_not_include_provider_exception_text(monkeypatch):
     assert "gateway.internal" not in str(report)
 
 
-def test_perplexity_lists_v1_models_and_matches_chat_ids(monkeypatch):
-    from autobotAI_integrations.integrations.perplexity import (
-        PerplexityIntegration,
-        PerplexityService,
+def test_bedrock_matches_every_geo_prefix_and_shows_untested_text_models(monkeypatch):
+    service = AWSBedrockService(
+        ctx={},
+        integration=AWSBedrockIntegration(
+            userId="u",
+            cspName="aws_bedrock",
+            alias="bedrock",
+            access_key="ak",
+            secret_key="sk",
+            region="ap-northeast-1",
+            accountId="acct-bedrock",
+        ),
     )
+    bedrock = MagicMock()
+    bedrock.list_inference_profiles.return_value = {
+        "inferenceProfileSummaries": [
+            {"inferenceProfileId": "jp.anthropic.claude-sonnet-4-6"},
+            {"inferenceProfileId": "global.anthropic.claude-sonnet-4-6"},
+            {"inferenceProfileId": "au.anthropic.claude-haiku-5-5"},
+        ]
+    }
+    bedrock.list_foundation_models.return_value = {
+        "modelSummaries": [
+            {
+                "modelId": "amazon.nova-pro-v1:0",
+                "inputModalities": ["TEXT"],
+                "outputModalities": ["TEXT"],
+            }
+        ]
+    }
+    monkeypatch.setattr(service, "_get_aws_client", lambda *a, **k: bedrock)
+    report = service.list_llm_models()
+    assert report["available_models"] == [
+        "jp.anthropic.claude-sonnet-4-6",
+        "au.anthropic.claude-haiku-5-5",
+        "amazon.nova-pro-v1:0",
+    ]
+    assert "global.anthropic.claude-haiku-5-5" not in report["tested_not_available"]
+    assert report["available_not_tested"] == ["amazon.nova-pro-v1:0"]
 
-    integration = PerplexityIntegration(
-        userId="u",
-        cspName="perplexity",
-        alias="pplx",
-        api_key="pplx-test",
-        accountId="acct-pplx",
-    )
-    service = PerplexityService(ctx={}, integration=integration)
-    seen = {}
 
-    class _Resp:
-        content = b"{}"
-        status_code = 200
+def test_perplexity_reports_only_the_tested_catalog(monkeypatch):
+    def _get(*args, **kwargs):
+        raise AssertionError("the Agent API model list must not be used")
 
-        def raise_for_status(self):
-            return None
-
-        def json(self):
-            return {"data": [{"id": "perplexity/sonar"}, {"id": "openai/gpt-5.4"}]}
-
-    def _get(url, *args, **kwargs):
-        seen["url"] = url
-        return _Resp()
-
-    monkeypatch.setattr(
-        "autobotAI_integrations.integrations.perplexity.requests.get",
-        _get,
+    monkeypatch.setattr("requests.get", _get)
+    service = PerplexityService(
+        ctx={},
+        integration=PerplexityIntegration(
+            userId="u",
+            cspName="perplexity",
+            alias="pplx",
+            api_key="pplx-test",
+            accountId="acct-pplx",
+        ),
     )
     report = service.list_llm_models()
-    assert seen["url"] == "https://api.perplexity.ai/v1/models"
-    assert "sonar" in report["available_models"]
-    assert "sonar" not in report["tested_not_available"]
+    assert "sonar-pro" in report["tested_models"]
+    assert report["available_models"] == []
+    assert "tested_not_available" not in report
+    assert report["live_listing"]["supported"] is False
+    assert "chat API" in report["live_listing"]["reason"]
+
+
+def _ollama_report(monkeypatch, details):
+    service = OllamaService(
+        ctx={},
+        integration=OllamaIntegration(
+            userId="u",
+            cspName="ollama",
+            alias="ollama",
+            base_url="http://ollama.example:11434",
+            accountId="acct-ollama",
+        ),
+    )
+    monkeypatch.setattr(service, "get_integration_specific_details", lambda: details)
+    return service.list_llm_models()
+
+
+def test_ollama_lists_host_models(monkeypatch):
+    report = _ollama_report(monkeypatch, {"models": ["llama3:8b", "nomic-embed-text"]})
+    assert report["available_models"] == ["llama3:8b"]
+    assert report["tested_not_available"] == []
+
+
+def test_ollama_reports_an_unreachable_host(monkeypatch):
+    report = _ollama_report(monkeypatch, {"error": "Details can not be fetched"})
+    assert report["live_listing"]["error"] == "Live model listing failed."
+    assert report["available_models"] == []
+
+
+def _gateway_report(monkeypatch, models, fetch):
+    service = OpenAICompatibleService(
+        ctx={},
+        integration=OpenAICompatibleIntegration(
+            userId="u",
+            cspName="openai_compatible",
+            alias="gateway",
+            base_url="https://gateway.example/v1",
+            api_key="k",
+            models=models,
+            accountId="acct-gw",
+        ),
+    )
+    monkeypatch.setattr(service, "_fetch_gateway_models", fetch)
+    return service.list_llm_models()
+
+
+def test_openai_compatible_lists_gateway_models(monkeypatch):
+    report = _gateway_report(monkeypatch, "my-model", lambda: ["my-model", "text-embedding-x"])
+    assert report["live_listing"]["supported"] is True
+    assert report["available_models"] == ["my-model"]
+
+
+def test_openai_compatible_falls_back_to_the_configured_models(monkeypatch):
+    def _boom():
+        raise RuntimeError("no route to gateway.internal")
+
+    report = _gateway_report(monkeypatch, "my-model", _boom)
+    assert report["live_listing"]["supported"] is False
+    assert report["available_models"] == ["my-model"]
+    assert "gateway.internal" not in str(report)
 
 
 def test_non_ai_default_listing_skips_extras():

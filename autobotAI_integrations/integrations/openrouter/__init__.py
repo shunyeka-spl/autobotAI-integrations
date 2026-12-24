@@ -16,6 +16,12 @@ from autobotAI_integrations import (
     SDKClient,
 )
 from autobotAI_integrations.models import IntegrationCategory
+from autobotAI_integrations.utils.llm_model_listing import (
+    fetch_model_rows,
+    openrouter_model_is_text,
+    report_from_live_fetch,
+    tested_models_from_details,
+)
 from autobotAI_integrations.utils.logging_config import logger
 
 
@@ -166,46 +172,18 @@ class OpenRouterService(AIBaseService):
         except Exception:
             return {"error": "Details can not be fetched"}
 
-    def list_llm_models(self) -> dict:
-        from autobotAI_integrations.utils.llm_model_listing import (
-            build_llm_model_report,
-            openrouter_model_is_text,
-            tested_models_from_details,
-            unique_ids,
-        )
+    def _list_live_text_models(self) -> List[str]:
+        rows = fetch_model_rows(f"{OPENROUTER_BASE_URL}/models", self.integration.api_key)
+        return [row.get("id") for row in rows if openrouter_model_is_text(row)]
 
-        tested = tested_models_from_details(self.get_integration_specific_details())
-        try:
-            response = requests.get(
-                f"{OPENROUTER_BASE_URL}/models",
-                headers={"Authorization": f"Bearer {self.integration.api_key}"},
-                timeout=20,
-            )
-            response.raise_for_status()
-            payload = response.json() if response.content else {}
-            available = unique_ids(
-                item.get("id")
-                for item in (payload.get("data") or [])
-                if isinstance(item, dict) and openrouter_model_is_text(item)
-            )
-            return build_llm_model_report(
-                integration_id=self.integration.accountId,
-                integration_type="openrouter",
-                tested_models=tested,
-                available_models=available,
-                live_supported=True,
-                live_source="openrouter.v1.models",
-            )
-        except Exception as e:
-            logger.warn(f"OpenRouter live model listing failed: {e}")
-            return build_llm_model_report(
-                integration_id=self.integration.accountId,
-                integration_type="openrouter",
-                tested_models=tested,
-                live_supported=True,
-                live_source="openrouter.v1.models",
-                live_error=str(e),
-            )
+    def list_llm_models(self) -> dict:
+        return report_from_live_fetch(
+            integration_id=self.integration.accountId,
+            integration_type="openrouter",
+            tested_models=tested_models_from_details(self.get_integration_specific_details()),
+            live_source="openrouter.v1.models",
+            fetch=self._list_live_text_models,
+        )
 
     @staticmethod
     def ai_prompt_python_template():

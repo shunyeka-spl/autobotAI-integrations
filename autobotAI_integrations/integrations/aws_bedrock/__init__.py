@@ -28,7 +28,6 @@ from autobotAI_integrations.utils.llm_model_listing import (
     bedrock_foundation_is_text,
     bedrock_model_key,
     bedrock_profile_is_text,
-    dedupe_bedrock_models,
     report_from_live_fetch,
     tested_models_from_details,
 )
@@ -330,10 +329,9 @@ class AWSBedrockService(AIBaseService):
 
     def _list_live_text_models(self) -> List[str]:
         bedrock = self._get_aws_client("bedrock")
-        return dedupe_bedrock_models(
-            self._list_bedrock_inference_profiles(bedrock)
-            + self._list_bedrock_foundation_models(bedrock)
-        )
+        return self._list_bedrock_inference_profiles(
+            bedrock
+        ) + self._list_bedrock_foundation_models(bedrock)
 
     def list_llm_models(self) -> dict:
         return report_from_live_fetch(

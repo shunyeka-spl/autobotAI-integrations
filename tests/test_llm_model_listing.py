@@ -140,6 +140,7 @@ def test_azure_foundry_matches_deployments_on_the_model_behind_them(monkeypatch)
     assert report["available_models"] == ["chat-prod"]
     assert report["deployments"] == [{"deployment": "chat-prod", "model": "gpt-5.4"}]
     assert "gpt-5.4" not in report["tested_not_available"]
+    assert report["tested_available_under_other_ids"] == {"gpt-5.4": ["chat-prod"]}
     assert "gpt-5" in report["tested_not_available"]
     assert report["available_not_tested"] == []
     assert report["configured_deployment"] == "chat-prod"
@@ -212,6 +213,7 @@ def test_bedrock_lists_live_text_models_without_changing_tested_catalog(monkeypa
                 "modelId": "anthropic.claude-sonnet-4-6",
                 "inputModalities": ["TEXT"],
                 "outputModalities": ["TEXT"],
+                "inferenceTypesSupported": ["INFERENCE_PROFILE"],
             },
             {
                 "modelId": "amazon.titan-embed-text-v2:0",
@@ -228,6 +230,9 @@ def test_bedrock_lists_live_text_models_without_changing_tested_catalog(monkeypa
     assert "global.anthropic.claude-sonnet-4-6" in report["tested_models"]
     assert report["available_models"] == ["us.anthropic.claude-sonnet-4-6"]
     assert "global.anthropic.claude-sonnet-4-6" not in report["tested_not_available"]
+    assert report["tested_available_under_other_ids"] == {
+        "global.anthropic.claude-sonnet-4-6": ["us.anthropic.claude-sonnet-4-6"]
+    }
     assert report["live_listing"]["supported"] is True
 
 
@@ -321,9 +326,13 @@ def test_bedrock_matches_every_geo_prefix_and_shows_untested_text_models(monkeyp
     report = service.list_llm_models()
     assert report["available_models"] == [
         "jp.anthropic.claude-sonnet-4-6",
+        "global.anthropic.claude-sonnet-4-6",
         "au.anthropic.claude-haiku-5-5",
         "amazon.nova-pro-v1:0",
     ]
+    other_ids = report["tested_available_under_other_ids"]
+    assert "global.anthropic.claude-sonnet-4-6" not in other_ids
+    assert other_ids["global.anthropic.claude-haiku-5-5"] == ["au.anthropic.claude-haiku-5-5"]
     assert "global.anthropic.claude-haiku-5-5" not in report["tested_not_available"]
     assert report["available_not_tested"] == ["amazon.nova-pro-v1:0"]
 

@@ -36,7 +36,7 @@ _NON_TEXT_ID_TOKENS = (
 )
 
 LIVE_LIST_FAILED = "Live model listing failed."
-AVAILABLE_MODEL_LIMIT = 100
+AVAILABLE_MODEL_LIMIT = 200
 
 _BEDROCK_GEO_PREFIXES = (
     "global.",
@@ -119,19 +119,6 @@ def bedrock_model_key(model_id: str) -> str:
     return lowered
 
 
-def dedupe_bedrock_models(model_ids: Iterable[Any]) -> List[str]:
-    """Keep the first id for each Bedrock model. Callers list profiles first."""
-    seen = set()
-    out: List[str] = []
-    for model_id in unique_ids(model_ids):
-        key = bedrock_model_key(model_id)
-        if not key or key in seen:
-            continue
-        seen.add(key)
-        out.append(model_id)
-    return out
-
-
 def bedrock_profile_is_text(profile_id: str) -> bool:
     return bool(profile_id) and not id_looks_non_text(profile_id, _BEDROCK_NON_TEXT_TOKENS)
 
@@ -146,7 +133,10 @@ def bedrock_foundation_is_text(summary: Dict[str, Any]) -> bool:
         return False
     if inputs and "TEXT" not in inputs:
         return False
-    return True
+    # Without on-demand support the plain id cannot be called; the model is
+    # reached through its inference profile ids, which are listed separately.
+    inference_types = summary.get("inferenceTypesSupported")
+    return not inference_types or "ON_DEMAND" in inference_types
 
 
 def openrouter_model_is_text(item: Dict[str, Any]) -> bool:
@@ -209,6 +199,15 @@ def build_llm_model_report(
         tested_not_available = [
             item for item in tested if key_for(item) not in available_keys
         ]
+        # The account has the model, but only under ids other than the tested one.
+        exact_ids = {item.lower() for item in available}
+        other_ids = {
+            item: [other for other in available if key_for(other) == key_for(item)]
+            for item in tested
+            if item.lower() not in exact_ids and key_for(item) in available_keys
+        }
+        if other_ids:
+            report["tested_available_under_other_ids"] = other_ids
         if len(available) > AVAILABLE_MODEL_LIMIT:
             report["available_models_total"] = len(available)
             available = available[:AVAILABLE_MODEL_LIMIT]
@@ -220,7 +219,9 @@ def build_llm_model_report(
         report["tested_not_available"] = tested_not_available
         report["note"] = (
             "tested_models is the catalog autobotAI lists and tests. "
-            "available_models is the live text-to-text inventory for this account."
+            "available_models is the live text-to-text inventory for this account. "
+            "A tested id in tested_available_under_other_ids is not callable as "
+            "written here; use one of the ids listed for it."
         )
     elif not live_supported:
         report["note"] = live_reason or (

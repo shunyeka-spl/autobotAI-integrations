@@ -949,18 +949,43 @@ def executor(context):
 
         return process
 
+    @staticmethod
+    def _steampipe_plugin_installed(plugin_name: str) -> bool:
+        """True when the plugin binary is already on disk (e.g. baked into the image)."""
+        install_dir = os.environ.get("STEAMPIPE_INSTALL_DIR") or os.path.join(
+            os.path.expanduser("~"), ".steampipe"
+        )
+        name = plugin_name.split("@")[0].split(":")[0].strip("/")
+        if "/" not in name:
+            name = f"turbot/{name}"
+        org, short = name.split("/")[-2:]
+        return any(
+            Path(install_dir, "plugins").glob(f"*/plugins/{org}/{short}@*/*.plugin")
+        )
+
+    def _ensure_steampipe_plugin(self, plugin_name: str):
+        """Install the plugin only when it is missing.
+
+        Executor containers are short-lived, so a per-task ``plugin update``
+        re-downloads the plugin (hundreds of MB through the NAT gateway) every
+        time a newer version exists than the one baked into the image. Plugins
+        are refreshed by rebuilding the image instead. Set
+        STEAMPIPE_PLUGIN_UPDATE_ON_RUN=true to restore the old behaviour.
+        """
+        if not self._steampipe_plugin_installed(plugin_name):
+            logger.info(f"Installing the plugin {plugin_name}")
+            subprocess.run(["steampipe", "plugin", "install", plugin_name])
+        else:
+            logger.info(f"Plugin {plugin_name} already installed, skipping install")
+
+        if os.environ.get("STEAMPIPE_PLUGIN_UPDATE_ON_RUN", "").lower() == "true":
+            logger.info(f"Updating the plugin {plugin_name}")
+            subprocess.run(["steampipe", "plugin", "update", plugin_name])
+
     def execute_steampipe_task(self, payload_task: PayloadTask):
         logger.info("Running Steampipe Task")
 
-        logger.info(f"Installing the plugin {payload_task.creds.plugin_name}")
-        subprocess.run(
-            ["steampipe", "plugin", "install", payload_task.creds.plugin_name]
-        )
-
-        logger.info(f"Updating the plugin {payload_task.creds.plugin_name}")
-        subprocess.run(
-            ["steampipe", "plugin", "update", payload_task.creds.plugin_name]
-        )
+        self._ensure_steampipe_plugin(payload_task.creds.plugin_name)
         self.set_steampipe_spc_config(
             config_str=payload_task.creds.config,
             plugin_name=payload_task.creds.plugin_name,

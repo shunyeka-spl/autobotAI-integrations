@@ -109,3 +109,43 @@ def test_steampipe_config_contents_are_not_logged(tmp_path):
         service.set_steampipe_spc_config("access_key = \"AKIASECRET\"", "aws")
     logged = " ".join(str(c) for c in log.method_calls)
     assert "AKIASECRET" not in logged
+
+
+def _fake_plugin(root, org, name):
+    d = root / "plugins" / "hub.steampipe.io" / "plugins" / org / f"{name}@latest"
+    d.mkdir(parents=True)
+    (d / f"steampipe-plugin-{name}.plugin").write_bytes(b"")
+
+
+def test_baked_plugin_is_neither_installed_nor_updated(tmp_path, monkeypatch):
+    _fake_plugin(tmp_path, "turbot", "aws")
+    monkeypatch.setenv("STEAMPIPE_INSTALL_DIR", str(tmp_path))
+    monkeypatch.delenv("STEAMPIPE_PLUGIN_UPDATE_ON_RUN", raising=False)
+    with mock.patch.object(base.subprocess, "run") as run:
+        BaseService.__new__(BaseService)._ensure_steampipe_plugin("aws")
+    run.assert_not_called()
+
+
+def test_missing_plugin_is_installed_once_without_update(tmp_path, monkeypatch):
+    _fake_plugin(tmp_path, "turbot", "aws")
+    monkeypatch.setenv("STEAMPIPE_INSTALL_DIR", str(tmp_path))
+    monkeypatch.delenv("STEAMPIPE_PLUGIN_UPDATE_ON_RUN", raising=False)
+    with mock.patch.object(base.subprocess, "run") as run:
+        BaseService.__new__(BaseService)._ensure_steampipe_plugin("theapsgroup/gitlab")
+    run.assert_called_once_with(["steampipe", "plugin", "install", "theapsgroup/gitlab"])
+
+
+def test_third_party_plugin_detected_by_org(tmp_path, monkeypatch):
+    _fake_plugin(tmp_path, "theapsgroup", "gitlab")
+    monkeypatch.setenv("STEAMPIPE_INSTALL_DIR", str(tmp_path))
+    assert BaseService._steampipe_plugin_installed("theapsgroup/gitlab")
+    assert not BaseService._steampipe_plugin_installed("gitlab")
+
+
+def test_update_on_run_opt_in(tmp_path, monkeypatch):
+    _fake_plugin(tmp_path, "turbot", "aws")
+    monkeypatch.setenv("STEAMPIPE_INSTALL_DIR", str(tmp_path))
+    monkeypatch.setenv("STEAMPIPE_PLUGIN_UPDATE_ON_RUN", "true")
+    with mock.patch.object(base.subprocess, "run") as run:
+        BaseService.__new__(BaseService)._ensure_steampipe_plugin("aws")
+    run.assert_called_once_with(["steampipe", "plugin", "update", "aws"])

@@ -5,7 +5,7 @@ from typing import List, Optional, Type, Union
 import ast
 
 import requests
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from autobotAI_integrations import (
     BaseSchema,
@@ -17,6 +17,7 @@ from autobotAI_integrations import (
     SDKCreds,
 )
 from autobotAI_integrations.models import IntegrationCategory
+from autobotAI_integrations.utils.host_validation import normalize_dns_label
 
 # ZWA uses a cloud-specific base URL, NOT the OneAPI endpoint (api.zsapi.net).
 # The cloud attribute (e.g. "us1", "eu1") determines the subdomain.
@@ -27,6 +28,17 @@ ZWA_DEFAULT_CLOUD = "us1"
 # ZWA authenticates via its own key_id / key_secret pair (legacy auth, NOT OAuth2/ZIdentity).
 # Token endpoint pattern — cloud-specific.
 ZWA_TOKEN_URL_TEMPLATE = f"https://{ZWA_BASE_URL_TEMPLATE}/v1/auth/api-key/token"
+
+
+def normalize_zwa_cloud(cloud: Optional[str]) -> str:
+    """Return the ZWA cloud as a single DNS label, defaulting to us1.
+
+    The cloud is placed into api.{cloud}.zsworkflow.net, so a value such as
+    "attacker.com:443#" would send the key secret to another host.
+    """
+    if cloud is None or (isinstance(cloud, str) and not cloud.strip()):
+        return ZWA_DEFAULT_CLOUD
+    return normalize_dns_label(cloud, "ZWA cloud")
 
 
 def _parse_error_response(response: requests.Response) -> str:
@@ -102,7 +114,7 @@ def _get_zwa_token(key_id: str, key_secret: str, cloud: str) -> str:
 
     Returns a Bearer access token on success, or raises on failure.
     """
-    resolved_cloud = (cloud or ZWA_DEFAULT_CLOUD).strip().lower()
+    resolved_cloud = normalize_zwa_cloud(cloud)
     token_url = ZWA_TOKEN_URL_TEMPLATE.format(cloud=resolved_cloud)
 
     payload = {
@@ -158,6 +170,11 @@ class ZscalerWorkflowAutomationIntegration(BaseSchema):
         "(not the OneAPI ZIdentity OAuth2 flow)."
     )
 
+    @field_validator("cloud", mode="before")
+    @classmethod
+    def validate_cloud(cls, value: Optional[str]) -> str:
+        return normalize_zwa_cloud(value)
+
 
 class ZscalerWorkflowAutomationService(BaseService):
     def __init__(self, ctx: dict, integration: Union[ZscalerWorkflowAutomationIntegration, dict]):
@@ -169,7 +186,7 @@ class ZscalerWorkflowAutomationService(BaseService):
         super().__init__(ctx, integration)
 
     def _resolved_base_url(self) -> str:
-        cloud = (self.integration.cloud or ZWA_DEFAULT_CLOUD).strip().lower()
+        cloud = normalize_zwa_cloud(self.integration.cloud)
         return ZWA_BASE_URL_TEMPLATE.format(cloud=cloud)
 
     def _test_integration(self) -> dict:
@@ -368,7 +385,7 @@ class ZscalerWorkflowAutomationService(BaseService):
         envs = {
             "ZWA_CLIENT_ID": self.integration.key_id,
             "ZWA_CLIENT_SECRET": self.integration.key_secret,
-            "ZWA_CLOUD": self.integration.cloud or ZWA_DEFAULT_CLOUD,
+            "ZWA_CLOUD": normalize_zwa_cloud(self.integration.cloud),
         }
         return SDKCreds(envs=envs)
 

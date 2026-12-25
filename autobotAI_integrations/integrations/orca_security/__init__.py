@@ -24,7 +24,7 @@ ORCA_REGION_URLS = {
 
 
 class OrcaSecurityIntegration(BaseSchema):
-    api_token: str = Field(..., exclude=True)
+    api_token: Optional[str] = Field(default=None, exclude=True)
     base_url: Optional[str] = Field(
         default="https://api.orcasecurity.io",
         description="Orca Security tenant URL — region-specific.",
@@ -47,7 +47,10 @@ class OrcaSecurityIntegration(BaseSchema):
                 "base_url is required. Enter your Orca Security tenant URL "
                 "(e.g. https://api.orcasecurity.io for US)."
             )
-        return v.strip().rstrip("/")
+        v = v.strip().rstrip("/")
+        if not v.startswith(("http://", "https://")):
+            v = f"https://{v}"
+        return v
 
 
 class OrcaSecurityService(BaseService):
@@ -58,6 +61,8 @@ class OrcaSecurityService(BaseService):
         super().__init__(ctx, integration)
 
     def _test_integration(self) -> dict:
+        if not self.integration.api_token or not self.integration.api_token.strip():
+            return {"success": False, "error": "API Token is required."}
         try:
             response = requests.post(
                 f"{self.integration.base_url}/api/serving-layer/query",
@@ -70,7 +75,7 @@ class OrcaSecurityService(BaseService):
                     "query": {"models": ["Alert"], "type": "object_set"},
                     "limit": 1,
                 },
-                timeout=15,
+                timeout=25,
             )
             if response.status_code == 200:
                 return {"success": True}
@@ -87,6 +92,14 @@ class OrcaSecurityService(BaseService):
                 "success": False,
                 "error": (
                     f"Request failed with status code: {response.status_code} — {response.text}"
+                ),
+            }
+        except requests.exceptions.Timeout:
+            return {
+                "success": False,
+                "error": (
+                    "Timed out connecting to Orca Security. "
+                    "Verify the selected Region / Base URL matches your Orca tenant."
                 ),
             }
         except requests.exceptions.ConnectionError:
@@ -122,18 +135,17 @@ class OrcaSecurityService(BaseService):
                 },
                 {
                     "name": "base_url",
-                    "type": "select",
-                    "label": "Region / Base URL",
+                    "type": "text",
+                    "label": "Base URL",
+                    "placeholder": "https://api.orcasecurity.io",
                     "description": (
-                        "Select the region that matches your Orca Security tenant."
+                        "Enter your Orca Security API base URL "
+                        "(e.g. https://api.orcasecurity.io for US, "
+                        "https://api.in.orcasecurity.io for India, "
+                        "https://api.eu.orcasecurity.io for Europe, "
+                        "https://api.au.orcasecurity.io for Australia, "
+                        "https://api.il.orcasecurity.io for Israel)."
                     ),
-                    "options": [
-                        {"label": "US (api.orcasecurity.io)", "value": "https://api.orcasecurity.io"},
-                        {"label": "Europe (api.eu.orcasecurity.io)", "value": "https://api.eu.orcasecurity.io"},
-                        {"label": "Australia (api.au.orcasecurity.io)", "value": "https://api.au.orcasecurity.io"},
-                        {"label": "India (api.in.orcasecurity.io)", "value": "https://api.in.orcasecurity.io"},
-                        {"label": "Israel (api.il.orcasecurity.io)", "value": "https://api.il.orcasecurity.io"},
-                    ],
                     "required": True,
                 },
             ],

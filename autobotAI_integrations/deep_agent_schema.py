@@ -13,9 +13,9 @@ AppSync streaming, HITL mode, and skills.
 from __future__ import annotations
 
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from autobotAI_integrations.payload_schema import Payload, PayloadCommonContext
 
@@ -307,11 +307,48 @@ class AgentKind(str, Enum):
 
 
 class ScanMode(str, Enum):
-    """Depth of an offensive-security scan (maps to the engine's turn budget)."""
+    """Depth or operational mode of an offensive-security scan."""
 
     QUICK = "quick"
     STANDARD = "standard"
     DEEP = "deep"
+    EASM = "easm"
+    RETEST = "retest"
+
+
+class NoiseProfile(str, Enum):
+    """Per-host request-pacing profile for HTTP(S) egress through the scan proxy.
+
+    Applies to proxy-aware HTTP(S) traffic routed through the scoped egress
+    proxy; raw TCP/UDP tooling that ignores proxy settings is not paced by it.
+    """
+
+    QUIET = "quiet"
+    BALANCED = "balanced"
+    AGGRESSIVE = "aggressive"
+
+
+#: Deterministic RSI lessons mode for an offensive-security run. A Literal (not an
+#: Enum) so consumers that do ``str(osc.lessons_mode)`` keep getting plain values.
+LessonsMode = Literal["off", "shadow", "inject"]
+LESSONS_MODES: tuple = ("off", "shadow", "inject")
+
+
+class RetestVerdict(str, Enum):
+    """Structured outcome of a dedicated finding retest."""
+
+    STILL_REPRODUCIBLE = "still_reproducible"
+    FIXED = "fixed"
+    CANNOT_CONFIRM = "cannot_confirm"
+
+
+class EvidenceRole(str, Enum):
+    """Role played by a bound HTTP exchange in a finding's proof-of-exploitation."""
+
+    BASELINE = "baseline"
+    PROOF = "proof"
+    VERIFICATION = "verification"
+    SUPPORTING = "supporting"
 
 
 class EngagementType(str, Enum):
@@ -335,6 +372,40 @@ class OffensiveTargetType(str, Enum):
     REPO = "repo"
     IP = "ip"
     PATH = "path"
+    CLOUD_ACCOUNT = "cloud_account"
+    K8S_CLUSTER = "k8s_cluster"
+    IDENTITY_TENANT = "identity_tenant"
+    NETWORK_CIDR = "network_cidr"
+    AI_ENDPOINT = "ai_endpoint"
+    BINARY_ARTIFACT = "binary_artifact"
+
+
+class AuthPersona(BaseModel):
+    """One authenticated test persona for multi-role authorization testing."""
+
+    role: str = Field(
+        ...,
+        description="Role identifier, e.g. 'unauth', 'user_a', 'user_b', 'admin'.",
+    )
+    label: Optional[str] = Field(
+        None, description="Human-readable label for this persona."
+    )
+    headers: Dict[str, str] = Field(
+        default_factory=dict,
+        description="Static HTTP headers for this persona (e.g. Authorization).",
+    )
+    cookies: Dict[str, str] = Field(
+        default_factory=dict,
+        description="Static cookies for this persona.",
+    )
+    login_instructions: Optional[str] = Field(
+        None,
+        description="Non-secret workflow notes describing how this persona authenticates.",
+    )
+    secret_ref: Optional[str] = Field(
+        None,
+        description="Optional reference to a secrets-broker entry (Vault/Secrets Manager).",
+    )
 
 
 class OffensiveTarget(BaseModel):
@@ -347,6 +418,119 @@ class OffensiveTarget(BaseModel):
     label: Optional[str] = Field(
         None, description="Human-readable label (e.g. domain name or repo slug)"
     )
+    branch: Optional[str] = Field(
+        None,
+        description=(
+            "For repo targets only: branch, tag, or commit to check out before "
+            "scanning. None scans the repository's default branch."
+        ),
+    )
+    integration_id: Optional[str] = Field(
+        None,
+        description=(
+            "Optional tenant integration accountId backing this target "
+            "(e.g. AWS/Azure/GCP/Kubernetes/Okta/Entra/Cloudflare)."
+        ),
+    )
+
+
+OSA_INTEGRATION_CATALOG: Dict[str, List[str]] = {
+    "cloud": ["aws", "azure", "gcp", "cloudflare"],
+    "kubernetes": ["kubernetes"],
+    "identity": [
+        "azure_entra_id",
+        "okta",
+        "cyberark_identity",
+        "microsoft_office_365",
+        "sailpoint",
+        "saviynt",
+    ],
+    "cspm_vuln": [
+        "wiz",
+        "prisma_cloud",
+        "orca_security",
+        "nessus",
+        "rapid7",
+        "snyk",
+        "trivy",
+        "gitguardian",
+        "acunetix",
+    ],
+    "osint_recon": [
+        "shodan",
+        "urlscan",
+        "virustotal",
+        "whois",
+        "mxtoolbox",
+        "recorded_future",
+        "misp",
+        "ipinfo",
+        "emailrep",
+        "abuseipdb",
+        "alienvault_otx",
+        "crowdsec",
+        "ipqs",
+        "ipstack",
+    ],
+    # A cspName may serve several roles: "aws" is both a red-team target
+    # ("cloud") and a detection source here (CloudTrail / GuardDuty / Security
+    # Hub for AWS purple teaming). Keep "cloud" ordered first: callers that need
+    # one label use ``osa_integration_roles(...)[0]``.
+    "purple_siem_edr": [
+        "aws",
+        "crowdstrike",
+        "microsoft_defender",
+        "sentinelone",
+        "splunk",
+        "wazuh",
+        "aws_security_lake",
+        "coralogix",
+        "datadog",
+        "elasticsearch",
+        "opensearch",
+        "securonix",
+        "trendmicro_vision_one",
+        "devo",
+        "newrelic",
+        "grafana",
+        "prometheus",
+        "palo_alto_scm",
+        "zscaler",
+        "netskope",
+        "cloudflare",
+        "okta",
+        "azure_entra_id",
+    ],
+    "vcs": [
+        "github_app",
+        "github",
+        "gitlab",
+        "bitbucket_cloud",
+        "azure_devops",
+        "git",
+    ],
+    "secrets": ["aws", "azure", "gcp"],
+    "ticketing_hitl": [
+        "jira",
+        "servicenow",
+        "slack_bot",
+        "ms_teams_bot",
+        "google_chat",
+        "email",
+    ],
+}
+
+
+def osa_integration_roles(csp_name: Optional[str]) -> List[str]:
+    """Return all OSA capability roles supported by a tenant integration ``cspName``.
+
+    A cspName can map to several roles (e.g. ``aws`` -> cloud, purple_siem_edr,
+    secrets); roles come back in catalog order, so the first is the primary one.
+    """
+    slug = str(csp_name or "").strip().lower()
+    if not slug:
+        return []
+    return [role for role, names in OSA_INTEGRATION_CATALOG.items() if slug in names]
 
 
 class RulesOfEngagement(BaseModel):
@@ -360,8 +544,64 @@ class RulesOfEngagement(BaseModel):
         default_factory=list,
         description="Hostnames/IPs the run is permitted to touch (verified scope).",
     )
+    deny_hosts: List[str] = Field(
+        default_factory=list,
+        description=(
+            "Explicit hostnames/suffixes blocked even if matched by allowed_hosts. "
+            "Applies to HTTP(S) egress through the scan proxy."
+        ),
+    )
+    deny_cidrs: List[str] = Field(
+        default_factory=list,
+        description=(
+            "Explicit IP/CIDR ranges blocked even if matched by allowed_hosts. "
+            "Applies to HTTP(S) egress through the scan proxy."
+        ),
+    )
+    allow_private_networks: bool = Field(
+        False,
+        description=(
+            "Allow RFC1918/private IP targets. Must stay False for hosted Fargate runs; "
+            "enabled only for authorized customer-hosted VPC/on-prem runners."
+        ),
+    )
+    noise_profile: NoiseProfile = Field(
+        NoiseProfile.BALANCED,
+        description=(
+            "Per-host pacing profile for HTTP(S) egress through the scan proxy: "
+            "quiet | balanced | aggressive."
+        ),
+    )
+    max_rps: Optional[float] = Field(
+        None,
+        gt=0,
+        description=(
+            "Optional explicit per-host requests-per-second cap overriding the profile "
+            "default; applies to HTTP(S) egress through the scan proxy."
+        ),
+    )
     no_destructive_actions: bool = Field(
         True, description="Forbid destructive/irreversible actions."
+    )
+    allow_credential_testing: bool = Field(
+        False, description="Permit authorized credential/auth-strength checks."
+    )
+    allow_lateral_movement: bool = Field(
+        False, description="Permit non-destructive lateral-movement path validation."
+    )
+    oast_enabled: bool = Field(
+        True, description="Permit out-of-band callback verification via configured OAST domain."
+    )
+    oast_domain: Optional[str] = Field(
+        None, description="Tenant/platform-hosted OAST callback domain (e.g. oast.example.com)."
+    )
+    purple_team_detection_check: bool = Field(
+        False,
+        description="When True, correlate stamped ATT&CK/ATLAS telemetry against SIEM/EDR integrations.",
+    )
+    mitre_objectives: List[str] = Field(
+        default_factory=list,
+        description="Optional MITRE ATT&CK / ATLAS technique or tactic IDs guiding the engagement.",
     )
     time_window: Optional[str] = Field(
         None, description="Optional human-readable permitted testing window."
@@ -382,7 +622,7 @@ class OffensiveSecurityConfig(BaseModel):
         description="Resolved, ownership-verified targets to scan.",
     )
     scan_mode: ScanMode = Field(
-        ScanMode.STANDARD, description="Scan depth (engine turn budget)."
+        ScanMode.STANDARD, description="Scan depth or operational mode."
     )
     engagement_type: EngagementType = Field(
         EngagementType.PENTEST, description="pentest | red_team | ai_red_team"
@@ -417,6 +657,78 @@ class OffensiveSecurityConfig(BaseModel):
     auth_header: Optional[str] = Field(
         None, description="Optional Authorization header for authenticated HTTP scans."
     )
+    auth_personas: List[AuthPersona] = Field(
+        default_factory=list,
+        description="Multi-role authenticated personas for differential authorization testing.",
+    )
+    retest_finding_ids: List[str] = Field(
+        default_factory=list,
+        description="Guardian task/finding IDs targeted when scan_mode == 'retest'.",
+    )
+    browser_bridge_device_id: Optional[str] = Field(
+        None,
+        description="Optional paired Browser Bridge device ID for interactive SSO/MFA session handoff.",
+    )
+    runner_agent_id: Optional[str] = Field(
+        None,
+        description="Optional customer-hosted VPC/on-prem AgentModel ID; None runs on hosted Fargate.",
+    )
+    lessons_mode: LessonsMode = Field(
+        "shadow",
+        description="Deterministic RSI lessons mode: off | shadow | inject.",
+    )
+
+    purple_team_integration_ids: List[str] = Field(
+        default_factory=list,
+        description="Optional SIEM/EDR/Cloud integration IDs queried for purple-team detection scoring.",
+    )
+    target_integration_ids: List[str] = Field(
+        default_factory=list,
+        description=(
+            "Optional tenant integration accountIds attached as live Cloud, Kubernetes, "
+            "Identity, CSPM, or OSINT red-team targets & recon context."
+        ),
+    )
+    secrets_integration_id: Optional[str] = Field(
+        None,
+        description=(
+            "Optional cloud/secrets integration accountId used at dispatch time to "
+            "resolve AuthPersona.secret_ref entries (e.g. AWS Secrets Manager)."
+        ),
+    )
+    worker_llm_config: Optional[LLMConfig] = Field(
+        None,
+        description="Optional secondary LLM config for high-volume worker sub-agents (TPM/cost split).",
+    )
+    osa_run_id: Optional[str] = Field(
+        None,
+        description=(
+            "Core's run-ledger (osa_runs) row id for this execution. Set by core so the "
+            "agent updates that row instead of creating its own; None for runs core "
+            "did not pre-register."
+        ),
+    )
+    osa_trigger: Optional[str] = Field(
+        None,
+        description=(
+            "What started this run, as recorded on core's run-ledger row (e.g. manual, "
+            "schedule, asset_drift, pr_merge, cve_burst). Informational; core owns the "
+            "set of values."
+        ),
+    )
+
+    @field_validator("lessons_mode", mode="before")
+    @classmethod
+    def _normalize_lessons_mode(cls, value: Any) -> Any:
+        """Accept stored configs: case-insensitive, and None/"" mean the default."""
+        if value is None:
+            return "shadow"
+        if isinstance(value, Enum):
+            value = value.value
+        if isinstance(value, str):
+            return value.strip().lower() or "shadow"
+        return value
+
 
 
 class DeepAgentPayload(Payload):
@@ -431,6 +743,10 @@ class DeepAgentPayload(Payload):
     # --- LLM ---------------------------------------------------------------
     llm_config: Optional[LLMConfig] = Field(
         None, description="LLM provider and model configuration"
+    )
+    fallback_llm_configs: List[LLMConfig] = Field(
+        default_factory=list,
+        description="Ordered fallback LLM configs used for multi-provider failover on 429/5xx.",
     )
 
     # --- Prompts -----------------------------------------------------------

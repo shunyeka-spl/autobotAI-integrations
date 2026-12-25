@@ -5,6 +5,7 @@ import shutil
 import os
 import subprocess
 import sys
+import time
 import inspect
 import platform
 import json
@@ -29,6 +30,10 @@ from autobotAI_integrations.integration_schema import (
 from autobotAI_integrations.models import *
 from autobotAI_integrations.open_api_schema import MCPServerAction, OpenAPIAction
 from autobotAI_integrations.payload_schema import PayloadTask, Payload, Param
+from autobotAI_integrations.utils.llm_model_listing import (
+    build_llm_model_report,
+    tested_models_from_details,
+)
 from autobotAI_integrations.utils.logging_config import logger
 from autobotAI_integrations.utils import (
     list_of_unique_elements,
@@ -43,6 +48,69 @@ from autobotAI_integrations.utils import (
     get_restapi_validated_params,
 )
 from autobotAI_integrations.utils.security_measures import SecurityError
+
+
+# Headers that carry no credential and are kept on every redirect hop. Every
+# other header (Authorization, X-Api-Key, x-token, Netskope-Api-Token, ...)
+# is dropped when a redirect leaves the original origin. Cookie is kept
+# because requests rebuilds it from the domain-scoped cookie jar, and
+# Proxy-Authorization because it is meant for the proxy, not the target.
+_REDIRECT_SAFE_HEADERS = frozenset(
+    {
+        "accept",
+        "accept-encoding",
+        "accept-language",
+        "cache-control",
+        "connection",
+        "content-length",
+        "content-type",
+        "cookie",
+        "proxy-authorization",
+        "transfer-encoding",
+        "user-agent",
+    }
+)
+_LOG_SAFE_HEADERS = _REDIRECT_SAFE_HEADERS - {"cookie", "proxy-authorization"}
+_SENSITIVE_NAME_RE = re.compile(
+    r"auth|token|key|secret|passw|session|cookie|signature|credential|jwt",
+    re.IGNORECASE,
+)
+
+
+class CredentialSafeRedirectSession(requests.Session):
+    """A Session that drops credential headers when a redirect leaves the origin.
+
+    requests strips only Authorization on a cross-host redirect. Integrations
+    also send credentials in custom headers such as X-Api-Key, which requests
+    would forward to whatever host the redirect names.
+    """
+
+    def rebuild_auth(self, prepared_request, response):
+        if self.should_strip_auth(response.request.url, prepared_request.url):
+            for name in list(prepared_request.headers):
+                if name.lower() not in _REDIRECT_SAFE_HEADERS:
+                    del prepared_request.headers[name]
+        super().rebuild_auth(prepared_request, response)
+
+
+def redact_headers(headers: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Copy of headers for logging, with every value that may be a credential masked."""
+    if not headers:
+        return headers
+    return {
+        name: value if str(name).lower() in _LOG_SAFE_HEADERS else "***"
+        for name, value in headers.items()
+    }
+
+
+def redact_params(params: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Copy of query parameters for logging, with credential-like names masked."""
+    if not params:
+        return params
+    return {
+        name: "***" if _SENSITIVE_NAME_RE.search(str(name)) else value
+        for name, value in params.items()
+    }
 
 
 
@@ -183,6 +251,49 @@ class BaseService:
 
     def get_integration_specific_details(self) -> dict:
         return {}
+
+    def list_llm_models(self) -> dict:
+        """Tested catalog vs live models for this account.
+
+        Default: report the extras catalog as tested, and say live listing is
+        not available. LLM integrations override this when the provider can
+        be asked with the credentials this integration stores.
+        """
+        category = getattr(self.integration, "category", None)
+        if category and str(category) != IntegrationCategory.AI.value:
+            return build_llm_model_report(
+                integration_id=getattr(self.integration, "accountId", None),
+                integration_type=getattr(self.integration, "cspName", "") or "",
+                tested_models=[],
+                live_supported=False,
+                live_reason="This integration is not an AI model account.",
+            )
+
+        details = {}
+        try:
+            details = self.get_integration_specific_details() or {}
+        except Exception:
+            details = {}
+        tested = tested_models_from_details(details if isinstance(details, dict) else {})
+        integration_type = ""
+        try:
+            integration_type = self.get_integration_type()
+        except Exception:
+            integration_type = getattr(self.integration, "cspName", "") or ""
+        return build_llm_model_report(
+            integration_id=getattr(self.integration, "accountId", None),
+            integration_type=integration_type,
+            tested_models=tested,
+            live_supported=False,
+            live_reason=(
+                "This integration cannot list live models from the provider."
+                if not tested
+                else (
+                    "This integration cannot list live models from the provider. "
+                    "tested_models is the catalog autobotAI lists."
+                )
+            ),
+        )
 
     @classmethod
     def get_integration_type(cls):
@@ -640,6 +751,142 @@ def executor(context):
         except FileNotFoundError:
             logger.info("File Not Found on path {}".format(config_path))
 
+    # `steampipe service start` returns once Postgres is up, while each
+    # connection's schema is still loading in the background. powerpipe queries
+    # the database directly and does not wait, so a benchmark started too early
+    # fails every control with 'relation "<table>" does not exist (SQLSTATE 42P01)'.
+    STEAMPIPE_CONNECTION_WAIT_SECONDS = 300
+    STEAMPIPE_CONNECTION_POLL_SECONDS = 5
+    STEAMPIPE_MISSING_TABLE_RETRY_DELAY_SECONDS = 30
+
+    @staticmethod
+    def _steampipe_connection_names(payload_task: PayloadTask) -> List[str]:
+        config = getattr(payload_task.creds, "config", None) or ""
+        names = re.findall(r'^\s*connection\s+"([^"]+)"', config, flags=re.MULTILINE)
+        if not names and getattr(payload_task.creds, "connection_name", None):
+            names = [payload_task.creds.connection_name]
+        # The names are put into SQL below, so keep only plain identifiers.
+        return [n for n in dict.fromkeys(names) if re.fullmatch(r"[A-Za-z0-9_-]+", n)]
+
+    @staticmethod
+    def _steampipe_query_rows(sql: str, env: dict) -> Optional[List[dict]]:
+        """Rows from a query on the running Steampipe service, or None if it failed."""
+        try:
+            process = subprocess.run(
+                ["steampipe", "query", sql, "--output", "json"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=env,
+                timeout=60,
+            )
+        except subprocess.TimeoutExpired:
+            return None
+        if process.returncode != 0:
+            return None
+        try:
+            output = json.loads(process.stdout.decode("utf-8") or "null")
+        except ValueError:
+            return None
+        if isinstance(output, dict):
+            output = output.get("rows")
+        return output if isinstance(output, list) else None
+
+    def _wait_for_steampipe_connections(self, connection_names: List[str], env: dict) -> bool:
+        if not connection_names:
+            return True
+        names = ", ".join(f"'{name}'" for name in connection_names)
+        state_sql = (
+            "select name, state from steampipe_internal.steampipe_connection "
+            f"where name in ({names})"
+        )
+        schema_sql = (
+            "select table_schema as name, 'ready' as state from information_schema.tables "
+            f"where table_schema in ({names}) group by table_schema"
+        )
+        pending = set(connection_names)
+        started = time.monotonic()
+        while True:
+            rows = self._steampipe_query_rows(state_sql, env)
+            if rows is None:
+                # Steampipe without the connection-state table: wait for the schema's tables.
+                rows = self._steampipe_query_rows(schema_sql, env) or []
+            for row in rows:
+                state = row.get("state")
+                if state == "ready":
+                    pending.discard(row.get("name"))
+                elif state in ("error", "disabled"):
+                    logger.error(f"Steampipe connection '{row.get('name')}' is in state '{state}'")
+                    pending.discard(row.get("name"))
+            elapsed = time.monotonic() - started
+            if not pending:
+                logger.info(
+                    f"Steampipe connections ready after {elapsed:.0f}s: {', '.join(connection_names)}"
+                )
+                return True
+            if elapsed >= self.STEAMPIPE_CONNECTION_WAIT_SECONDS:
+                logger.error(
+                    f"Steampipe connections not ready after {self.STEAMPIPE_CONNECTION_WAIT_SECONDS}s: "
+                    f"{', '.join(sorted(pending))}. Running the benchmark anyway."
+                )
+                return False
+            time.sleep(self.STEAMPIPE_CONNECTION_POLL_SECONDS)
+
+    @staticmethod
+    def _benchmark_status(output) -> Optional[Dict[str, int]]:
+        if not isinstance(output, dict):
+            return None
+        status = (output.get("summary") or {}).get("status") or {}
+        return {key: int(status.get(key) or 0) for key in ("alarm", "ok", "info", "skip", "error")}
+
+    @classmethod
+    def _benchmark_failed_every_control(cls, output) -> bool:
+        status = cls._benchmark_status(output)
+        if not status:
+            return False
+        return status["error"] > 0 and not any(
+            status[key] for key in ("alarm", "ok", "info", "skip")
+        )
+
+    @staticmethod
+    def _first_benchmark_run_error(output) -> Optional[str]:
+        pending = [output]
+        while pending:
+            node = pending.pop(0)
+            if not isinstance(node, dict):
+                continue
+            if node.get("run_error"):
+                return node["run_error"]
+            pending.extend(node.get("groups") or [])
+            pending.extend(node.get("controls") or [])
+        return None
+
+    @classmethod
+    def _benchmark_failed_on_missing_tables(cls, raw_stdout: bytes) -> bool:
+        try:
+            output = json.loads(raw_stdout.decode("utf-8"))
+        except ValueError:
+            return False
+        first_error = cls._first_benchmark_run_error(output) or ""
+        return cls._benchmark_failed_every_control(output) and "SQLSTATE 42P01" in first_error
+
+    @staticmethod
+    def _run_powerpipe_benchmark(payload_task: PayloadTask, mod_path: str, env: dict):
+        logger.info("Running Benchmark...")
+        return subprocess.run(
+            [
+                "powerpipe",
+                "benchmark",
+                "run",
+                "{}".format(payload_task.executable),
+                "--output",
+                "json",
+            ],
+            cwd=mod_path,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=env,
+        )
+
     # Handle Compliance Executions
     def _execute_steampipe_compliance(self, payload_task: PayloadTask):
         mods_dir = "/tmp/mods/compliances"
@@ -679,45 +926,66 @@ def executor(context):
             stderr=subprocess.DEVNULL,
             env=env,
         )
-
-        logger.info(f"Running Benchmark...")
-        process = subprocess.run(
-            [
-                "powerpipe",
-                "benchmark",
-                "run",
-                "{}".format(payload_task.executable),
-                "--output",
-                "json",
-            ],
-            cwd=path,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            env=env,
-        )
-
-        logger.info("Stopping Steampipe Service...")
-        subprocess.run(
-            ["steampipe", "service", "stop"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            env=env,
-        )
+        try:
+            connection_names = self._steampipe_connection_names(payload_task)
+            self._wait_for_steampipe_connections(connection_names, env)
+            process = self._run_powerpipe_benchmark(payload_task, path, env)
+            if self._benchmark_failed_on_missing_tables(process.stdout):
+                logger.warning(
+                    "Every control failed on a missing table; waiting for the "
+                    "Steampipe schema and running the benchmark once more."
+                )
+                time.sleep(self.STEAMPIPE_MISSING_TABLE_RETRY_DELAY_SECONDS)
+                self._wait_for_steampipe_connections(connection_names, env)
+                process = self._run_powerpipe_benchmark(payload_task, path, env)
+        finally:
+            logger.info("Stopping Steampipe Service...")
+            subprocess.run(
+                ["steampipe", "service", "stop"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                env=env,
+            )
 
         return process
+
+    @staticmethod
+    def _steampipe_plugin_installed(plugin_name: str) -> bool:
+        """True when the plugin binary is already on disk (e.g. baked into the image)."""
+        install_dir = os.environ.get("STEAMPIPE_INSTALL_DIR") or os.path.join(
+            os.path.expanduser("~"), ".steampipe"
+        )
+        name = plugin_name.split("@")[0].split(":")[0].strip("/")
+        if "/" not in name:
+            name = f"turbot/{name}"
+        org, short = name.split("/")[-2:]
+        return any(
+            Path(install_dir, "plugins").glob(f"*/plugins/{org}/{short}@*/*.plugin")
+        )
+
+    def _ensure_steampipe_plugin(self, plugin_name: str):
+        """Install the plugin only when it is missing.
+
+        Executor containers are short-lived, so a per-task ``plugin update``
+        re-downloads the plugin (hundreds of MB through the NAT gateway) every
+        time a newer version exists than the one baked into the image. Plugins
+        are refreshed by rebuilding the image instead. Set
+        STEAMPIPE_PLUGIN_UPDATE_ON_RUN=true to restore the old behaviour.
+        """
+        if not self._steampipe_plugin_installed(plugin_name):
+            logger.info(f"Installing the plugin {plugin_name}")
+            subprocess.run(["steampipe", "plugin", "install", plugin_name])
+        else:
+            logger.info(f"Plugin {plugin_name} already installed, skipping install")
+
+        if os.environ.get("STEAMPIPE_PLUGIN_UPDATE_ON_RUN", "").lower() == "true":
+            logger.info(f"Updating the plugin {plugin_name}")
+            subprocess.run(["steampipe", "plugin", "update", plugin_name])
 
     def execute_steampipe_task(self, payload_task: PayloadTask):
         logger.info("Running Steampipe Task")
 
-        logger.info(f"Installing the plugin {payload_task.creds.plugin_name}")
-        subprocess.run(
-            ["steampipe", "plugin", "install", payload_task.creds.plugin_name]
-        )
-
-        logger.info(f"Updating the plugin {payload_task.creds.plugin_name}")
-        subprocess.run(
-            ["steampipe", "plugin", "update", payload_task.creds.plugin_name]
-        )
+        self._ensure_steampipe_plugin(payload_task.creds.plugin_name)
         self.set_steampipe_spc_config(
             config_str=payload_task.creds.config,
             plugin_name=payload_task.creds.plugin_name,
@@ -790,6 +1058,27 @@ def executor(context):
                 }
             ]
 
+        # A benchmark whose every control errored still exits cleanly; report it
+        # so the run is not recorded as a silent success with no results.
+        if execution_mode == "compliance" and self._benchmark_failed_every_control(stdout):
+            status = self._benchmark_status(stdout)
+            message = (
+                f"Benchmark {payload_task.executable} returned no results: all "
+                f"{status['error']} controls failed. First error: "
+                f"{self._first_benchmark_run_error(stdout)}"
+            )
+            logger.error(message)
+            stderr.append(
+                {
+                    "message": message,
+                    "other_details": {
+                        "execution_details": getattr(
+                            payload_task.context, "execution_details", None
+                        )
+                    },
+                }
+            )
+
         logger.info(f"Transforming Output for {execution_mode}")
         logger.debug(f"Stdout: {stdout}")
         if execution_mode == "compliance":
@@ -827,7 +1116,8 @@ def executor(context):
     ) -> Union[Dict[str, Any], List[Dict[str, Any]]]:
         logger.info(f"Making {method} request to {url}")
         logger.debug(
-            f"Headers: {headers}, Params: {params}, JSON: {json_data}, Form Data: {form_data}"
+            f"Headers: {redact_headers(headers)}, Params: {redact_params(params)}, "
+            f"JSON: {json_data}, Form Data: {form_data}"
         )
 
         response = None
@@ -837,17 +1127,20 @@ def executor(context):
                 logger.info("Both JSON and form data provided - using JSON data only")
                 form_data = None
 
-            response = requests.request(
-                method=method,
-                url=url,
-                headers=headers if headers else None,
-                params=params if params else None,
-                json=json_data if json_data else None,
-                data=form_data if form_data else None,
-                timeout=timeout,
-                verify=verify_ssl,
-                auth=auth if auth else None,
-            )
+            # Redirects are still followed, but credential headers are dropped
+            # on any hop that leaves the original origin.
+            with CredentialSafeRedirectSession() as session:
+                response = session.request(
+                    method=method,
+                    url=url,
+                    headers=headers if headers else None,
+                    params=params if params else None,
+                    json=json_data if json_data else None,
+                    data=form_data if form_data else None,
+                    timeout=timeout,
+                    verify=verify_ssl,
+                    auth=auth if auth else None,
+                )
 
             logger.info(f"Response Status Code: {response.status_code}")
             logger.debug(f"Response Text: {response.text}")

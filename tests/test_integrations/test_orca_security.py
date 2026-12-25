@@ -137,23 +137,13 @@ class TestOrcaSecurityOffline:
         assert token_field["type"] == "text/password"
         assert token_field["required"] is True
 
-    def test_get_forms_base_url_is_select_with_all_regions(self):
-        """base_url field must be a select with all 5 Orca regions."""
+    def test_get_forms_base_url_is_text_field(self):
+        """base_url field must be a required text input so any tenant URL can be entered."""
         form = OrcaSecurityService.get_forms()
         url_field = next(f for f in form["children"] if f["name"] == "base_url")
-        assert url_field["type"] == "select"
+        assert url_field["type"] == "text"
         assert url_field["required"] is True
-        option_values = {o["value"] for o in url_field["options"]}
-        expected_regions = {
-            "https://api.orcasecurity.io",
-            "https://api.eu.orcasecurity.io",
-            "https://api.au.orcasecurity.io",
-            "https://api.in.orcasecurity.io",
-            "https://api.il.orcasecurity.io",
-        }
-        assert expected_regions == option_values, (
-            f"Missing region options: {expected_regions - option_values}"
-        )
+        assert "api.in.orcasecurity.io" in url_field["description"]
 
     # ------------------------------------------------------------------
     # Interfaces & details

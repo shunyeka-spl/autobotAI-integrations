@@ -34,21 +34,20 @@ class MsTeamsBotIntegration(BaseSchema):
     webhook_url: Optional[str] = None
     # {aad_object_id_or_upn: autobotai_user_email}
     user_overrides: Optional[Dict[str, str]] = None
+    # Set the first time Teams delivers any activity for this bot; the install
+    # wizard's "verify connection" step polls it.
+    connected_at: Optional[str] = None
 
     category: Optional[str] = IntegrationCategory.NOTIFICATIONS_AND_COMMUNICATIONS.value
     description: Optional[str] = (
-        "Bi-directional Microsoft Teams bot: talk to Optimus from Teams and "
-        "let Optimus post back. Default surface is a per-user private Team "
-        "channel (reply chains). App manifest RSC "
-        "ChannelMessage.Read.Group / ChatMessage.Read.Chat lets "
-        "notification_channel=teams threads receive replies without "
-        "@Optimus (reinstall/upgrade for consent). Grant Graph application "
-        "permissions User.Read.All (or User.ReadBasic.All), Team.ReadBasic.All, "
-        "Group.Create, Team.Create, "
-        "Channel.ReadBasic.All, AppCatalog.Read.All, and "
-        "TeamsAppInstallation.ReadWriteSelfForTeam.All (or "
-        "TeamsAppInstallation.ReadWriteForTeam.All) with admin consent; "
-        "publish the app to the org catalog. Personal DM is fallback only."
+        "Bi-directional Microsoft Teams bot: chat with Optimus in a personal "
+        "chat, or @mention it in a channel or group chat, and answer its "
+        "approval cards in place. Optimus asks in the conversation a thread "
+        "started in, otherwise in the user's personal chat, installing itself "
+        "there if needed. Needs Graph application permissions "
+        "User.ReadBasic.All, AppCatalog.Read.All and "
+        "TeamsAppInstallation.ReadWriteSelfForUser.All with admin consent, and "
+        "the app published to the org catalog."
     )
 
 

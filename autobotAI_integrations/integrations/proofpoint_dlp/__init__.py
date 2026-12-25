@@ -4,6 +4,9 @@ import requests
 
 from autobotAI_integrations import BaseSchema, BaseService, ConnectionInterfaces
 from autobotAI_integrations.models import IntegrationCategory, RestAPICreds
+from autobotAI_integrations.utils.host_validation import normalize_dns_label
+
+_PORTAL_SUFFIXES = (".tessian-app.com", ".tessian-platform.com")
 
 
 class ProofpointDLPIntegration(BaseSchema):
@@ -22,12 +25,19 @@ class ProofpointDLPIntegration(BaseSchema):
     @field_validator("subdomain")
     @classmethod
     def validate_subdomain(cls, v: Optional[str]) -> Optional[str]:
-        if v is None or v.strip() == "":
+        if v is None or not isinstance(v, str) or v.strip() == "":
             raise ValueError(
                 "subdomain is required and cannot be empty. "
                 "Enter the part of your portal URL before '.tessian-app.com' or '.tessian-platform.com'."
             )
-        return v.strip()
+        # The subdomain is placed into https://{subdomain}.tessian-app.com, so it
+        # must be a single DNS label that cannot change the host.
+        cleaned = v.strip()
+        for suffix in _PORTAL_SUFFIXES:
+            if cleaned.lower().endswith(suffix):
+                cleaned = cleaned[: -len(suffix)]
+                break
+        return normalize_dns_label(cleaned, "subdomain")
 
     @property
     def base_url(self) -> str:

@@ -516,6 +516,7 @@ OSA_INTEGRATION_CATALOG: Dict[str, List[str]] = {
         "slack_bot",
         "ms_teams_bot",
         "google_chat",
+        "google_chat_bot",
         "email",
     ],
 }

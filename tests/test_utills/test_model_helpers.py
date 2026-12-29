@@ -7,9 +7,11 @@ degradation to fall back on.
 
 import unittest
 
+from autobotAI_integrations.utils.agent_settings import claude_thinking_kind
 from autobotAI_integrations.utils.model_helpers import (
     bedrock_model_rejects_temperature,
     bedrock_model_supports_extended_cache_ttl,
+    model_rejects_forced_tool_choice,
 )
 
 
@@ -45,6 +47,62 @@ class TestTemperatureRejection(unittest.TestCase):
             "openai.gpt-5.6-sol",
         ):
             self.assertTrue(bedrock_model_rejects_temperature(model), model)
+
+    def test_december_2026_models_reject_temperature(self):
+        for model in (
+            "global.anthropic.claude-sonnet-5-6",
+            "global.anthropic.claude-opus-5-6",
+            "global.anthropic.claude-haiku-5-5",
+            "global.openai.gpt-6.3-astra",
+            "global.amazon.ergo-1.0",
+            "us.amazon.ergo-1.0",
+            "global.moonshotai.kimi-k3",
+            "global.moonshotai.kimi-k3.1",
+        ):
+            self.assertTrue(bedrock_model_rejects_temperature(model), model)
+
+    def test_openrouter_latest_aliases_follow_their_family_rules(self):
+        for model in (
+            "~anthropic/claude-opus-latest",
+            "~anthropic/claude-sonnet-latest",
+            "~anthropic/claude-haiku-latest",
+            "~anthropic/claude-fable-latest",
+            "~openai/gpt-astra-latest",
+            "~openai/gpt-sol-latest",
+            "~openai/gpt-terra-latest",
+            "~openai/gpt-luna-latest",
+            "~x-ai/grok-latest",
+        ):
+            self.assertTrue(bedrock_model_rejects_temperature(model), model)
+        self.assertFalse(bedrock_model_rejects_temperature("~deepseek/deepseek-flash-latest"))
+        self.assertTrue(model_rejects_forced_tool_choice("~anthropic/claude-opus-latest"))
+        self.assertFalse(model_rejects_forced_tool_choice("~anthropic/claude-haiku-latest"))
+        self.assertEqual(claude_thinking_kind("~anthropic/claude-opus-latest"), "adaptive")
+
+    def test_claude_5_6_rejects_forced_tool_choice(self):
+        for model in (
+            "global.anthropic.claude-sonnet-5-6",
+            "global.anthropic.claude-opus-5-6",
+            "anthropic/claude-opus-5.6",
+        ):
+            self.assertTrue(model_rejects_forced_tool_choice(model), model)
+        self.assertFalse(model_rejects_forced_tool_choice("global.openai.gpt-6.3-astra"))
+
+    def test_bedrock_model_omits_forced_tool_choice_only_where_rejected(self):
+        from pydantic_ai.providers.bedrock import BedrockProvider
+
+        from autobotAI_integrations.utils.bedrock_fallback import build_model
+
+        provider = BedrockProvider(
+            aws_access_key_id="k", aws_secret_access_key="s", region_name="us-east-1"
+        )
+        for model, supported in (
+            ("global.anthropic.claude-sonnet-5-6", False),
+            ("global.anthropic.claude-opus-5-5", False),
+            ("global.anthropic.claude-sonnet-4-6", True),
+        ):
+            profile = build_model(model, provider).profile
+            self.assertEqual(bool(profile.get("bedrock_supports_tool_choice")), supported, model)
 
     def test_other_models_still_take_temperature(self):
         for model in (

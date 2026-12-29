@@ -264,6 +264,20 @@ class AWSBedrockService(AIBaseService):
                 "global.moonshotai.kimi-k3.1",
                 "deepseek.v3.2",
                 "google.gemma-3-27b-it",
+                "global.anthropic.claude-sonnet-5-6",
+                "global.anthropic.claude-opus-5-6",
+                "global.anthropic.claude-fable-5-2",
+                "global.anthropic.claude-fable-5-1",
+                "global.openai.gpt-6.3-astra",
+                "global.openai.gpt-6.2-sol",
+                "global.openai.gpt-6.2-astra",
+                "global.openai.gpt-6-sol",
+                "global.openai.gpt-6-astra",
+                "global.openai.gpt-6-luna",
+                "global.openai.gpt-5.6-luna",
+                "global.amazon.ergo-1.0",
+                "global.zai.glm-5.4",
+                "global.moonshotai.kimi-k3",
             ]
 
             available_models = default_top_models

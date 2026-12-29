@@ -113,6 +113,11 @@ _CLAUDE_ADAPTIVE_THINKING = (
     "claude-opus-4-8",
     "claude-opus-5",
     "claude-haiku-5",
+    # OpenRouter "always newest" aliases.
+    "claude-opus-latest",
+    "claude-sonnet-latest",
+    "claude-haiku-latest",
+    "claude-fable-latest",
 )
 # Claude models with budget-based thinking (pydantic-ai sends ``budget_tokens``).
 # Checked after the adaptive list. Every other Claude id cannot think.

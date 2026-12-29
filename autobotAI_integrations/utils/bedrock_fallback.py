@@ -333,7 +333,17 @@ def resilient_model_class() -> Any:
 
 def build_model(model_name: str, provider: Any) -> Any:
     """``BedrockConverseModel(model_name, provider=provider)`` with the fallback."""
-    return resilient_model_class()(model_name, provider=provider)
+    from autobotAI_integrations.utils.model_helpers import (
+        model_rejects_forced_tool_choice,
+    )
+
+    kwargs: Dict[str, Any] = {}
+    if model_rejects_forced_tool_choice(model_name):
+        # pydantic-ai forces tool choice for a structured output_type, and these
+        # models 400 on it. Without the field Bedrock defaults to "auto". The
+        # partial profile is merged over the provider's own.
+        kwargs["profile"] = {"bedrock_supports_tool_choice": False}
+    return resilient_model_class()(model_name, provider=provider, **kwargs)
 
 
 async def run_with_field_fallback(

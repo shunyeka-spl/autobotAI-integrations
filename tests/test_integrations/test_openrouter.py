@@ -58,6 +58,16 @@ class TestClassOpenRouter:
         # Multi-provider routing — names should be namespaced.
         assert any("/" in m for m in details["models"])
         assert "openai/gpt-6-sol" in details["models"]
+        for model_id in (
+            "~deepseek/deepseek-flash-latest",
+            "~anthropic/claude-opus-latest",
+            "~openai/gpt-sol-latest",
+        ):
+            assert model_id in details["models"]
+        assert len(details["models"]) == len(set(details["models"]))
+        # OpenRouter answers 404 for these.
+        assert "google/gemini-2.5-pro" not in details["models"]
+        assert "deepseek/deepseek-r1" not in details["models"]
         # Memory Spaces offer these as selectable embedding models.
         assert details["embedding_models"] == OPENROUTER_EMBEDDING_MODELS
         assert "openai/text-embedding-3-small" in details["embedding_models"]

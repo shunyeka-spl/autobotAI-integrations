@@ -350,6 +350,20 @@ class TestAwsBedrock:
             "zai.glm-5",
             "deepseek.v3.2",
             "google.gemma-3-27b-it",
+            "global.anthropic.claude-sonnet-5-6",
+            "global.anthropic.claude-opus-5-6",
+            "global.anthropic.claude-fable-5-2",
+            "global.anthropic.claude-fable-5-1",
+            "global.openai.gpt-6.3-astra",
+            "global.openai.gpt-6.2-sol",
+            "global.openai.gpt-6.2-astra",
+            "global.openai.gpt-6-sol",
+            "global.openai.gpt-6-astra",
+            "global.openai.gpt-6-luna",
+            "global.openai.gpt-5.6-luna",
+            "global.amazon.ergo-1.0",
+            "global.zai.glm-5.4",
+            "global.moonshotai.kimi-k3",
         )
         kept = (
             "global.anthropic.claude-opus-5-5",
@@ -381,3 +395,12 @@ class TestAwsBedrock:
         assert "error" not in details
         for model_id in added + kept:
             assert model_id in details["models"]
+        assert len(details["models"]) == len(set(details["models"]))
+
+        # A listed model the llama-index client does not know raises ValueError.
+        from autobotAI_integrations.patches.llama_index_llms_bedrock_converse.utils import (
+            bedrock_modelname_to_context_size,
+        )
+
+        for model_id in details["models"]:
+            assert bedrock_modelname_to_context_size(model_id) > 0

@@ -22,6 +22,7 @@ def is_meta_llama_model(model: str) -> bool:
 _BEDROCK_TEMPERATURE_REJECT_MARKERS = (
     "claude-sonnet-5",
     "claude-opus-5",
+    "claude-haiku-5",
     "claude-fable-5",
     "claude-opus-4-7",
     "claude-opus-4-8",
@@ -41,6 +42,19 @@ _BEDROCK_TEMPERATURE_REJECT_MARKERS = (
     # it costs sampling determinism; sending it to one that does not costs the
     # whole call.
     "grok",
+    # Same 400 as grok, checked live on Bedrock 2026-12-29.
+    "ergo-1",
+    "kimi-k3",
+    # OpenRouter "always newest" aliases (~anthropic/claude-opus-latest). They
+    # carry no version, so the versioned markers above cannot match them.
+    "claude-opus-latest",
+    "claude-sonnet-latest",
+    "claude-haiku-latest",
+    "claude-fable-latest",
+    "gpt-astra-latest",
+    "gpt-sol-latest",
+    "gpt-terra-latest",
+    "gpt-luna-latest",
 )
 
 
@@ -83,9 +97,15 @@ model_rejects_temperature = bedrock_model_rejects_temperature
 # OpenAI-compatible gateway (OpenRouter) it has no Anthropic profile at all.
 _FORCED_TOOL_CHOICE_REJECT_MARKERS = (
     "claude-opus-5-5",
+    "claude-opus-5-6",
     "claude-sonnet-5-5",
+    "claude-sonnet-5-6",
     "claude-fable-5",
     "claude-mythos-5",
+    # OpenRouter aliases of the families above.
+    "claude-opus-latest",
+    "claude-sonnet-latest",
+    "claude-fable-latest",
 )
 
 

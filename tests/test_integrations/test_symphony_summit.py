@@ -317,7 +317,7 @@ class TestSymphonySummit:
     ):
         captured = {}
 
-        def mock_request(**kwargs):
+        def mock_request(_session, **kwargs):
             captured.update(kwargs)
             response = requests.Response()
             response.status_code = 200
@@ -325,7 +325,8 @@ class TestSymphonySummit:
             response.headers["Content-Type"] = "application/json"
             return response
 
-        monkeypatch.setattr(requests, "request", mock_request)
+        # The REST executor sends through a requests.Session subclass.
+        monkeypatch.setattr(requests.Session, "request", mock_request)
 
         service = integration_service_factory.get_service(None, dummy_symphony_summit)
         action = next(

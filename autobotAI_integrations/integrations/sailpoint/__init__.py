@@ -1,7 +1,7 @@
 import importlib
 from typing import List, Optional, Union
 
-from pydantic import Field
+from pydantic import Field, field_validator
 import requests
 
 from autobotAI_integrations import (
@@ -15,6 +15,50 @@ from autobotAI_integrations import (
 )
 
 from autobotAI_integrations.models import IntegrationCategory
+from autobotAI_integrations.utils.host_validation import (
+    normalize_dns_label,
+    normalize_dns_name,
+)
+
+# The API host is https://{tenantname}.api.{tenantdomain}.com, so tenantdomain
+# chooses the registrable domain. Only SailPoint-owned domains are accepted:
+# identitynow.com, identitynow-demo.com, and sailpoint.com or
+# sailpointfedramp.com with any subdomain.
+SAILPOINT_TENANT_DOMAINS = ("identitynow", "identitynow-demo")
+SAILPOINT_DOMAIN_SUFFIXES = ("sailpoint", "sailpointfedramp")
+
+
+def normalize_tenant_name(value: Optional[str]) -> Optional[str]:
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    return normalize_dns_label(value, "Tenant name")
+
+
+def normalize_tenant_domain(value: Optional[str]) -> Optional[str]:
+    """Return the tenant domain without its trailing .com, if SailPoint owns it.
+
+    "identitynow.com" is accepted and stored as "identitynow", since the
+    service appends ".com" itself.
+    """
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    name = normalize_dns_name(value, "Tenant domain")
+    if name.endswith(".com"):
+        name = name[: -len(".com")]
+    last_label = name.rsplit(".", 1)[-1]
+    if name in SAILPOINT_TENANT_DOMAINS or last_label in SAILPOINT_DOMAIN_SUFFIXES:
+        return name
+    raise ValueError(
+        "Tenant domain must be a SailPoint domain such as identitynow or identitynow-demo"
+    )
+
+
+def sailpoint_api_base(tenant_name: Optional[str], tenant_domain: Optional[str]) -> str:
+    name = normalize_tenant_name(tenant_name)
+    domain = normalize_tenant_domain(tenant_domain)
+    if not name or not domain:
+        raise ValueError("Tenant name and tenant domain are required")
+    return f"https://{name}.api.{domain}.com"
 
 
 class SailPointIndentityNowIntegration(BaseSchema):
@@ -27,6 +71,16 @@ class SailPointIndentityNowIntegration(BaseSchema):
     description: Optional[str] = (
         "SailPoint is a leading identity security and identity governance and administration platform that helps organizations manage and secure user access to applications and data."
     )
+
+    @field_validator("tenantname", mode="before")
+    @classmethod
+    def validate_tenantname(cls, value: Optional[str]) -> Optional[str]:
+        return normalize_tenant_name(value)
+
+    @field_validator("tenantdomain", mode="before")
+    @classmethod
+    def validate_tenantdomain(cls, value: Optional[str]) -> Optional[str]:
+        return normalize_tenant_domain(value)
 
 
 class SailPointIdentityNowService(BaseService):
@@ -49,9 +103,13 @@ class SailPointIdentityNowService(BaseService):
         ):
             headers = {"Content-Type": "application/x-www-form-urlencoded"}
 
-            user_endpoint = f"https://{self.integration.tenantname}.api.{self.integration.tenantdomain}.com/oauth/token"
-
             try:
+                user_endpoint = (
+                    sailpoint_api_base(
+                        self.integration.tenantname, self.integration.tenantdomain
+                    )
+                    + "/oauth/token"
+                )
                 response = requests.post(
                     user_endpoint,
                     headers=headers,
@@ -78,7 +136,7 @@ class SailPointIdentityNowService(BaseService):
                         "success": False,
                         "error": f"Authentication failed with status code: {response.status_code}",
                     }
-            except requests.exceptions.RequestException as e:
+            except (requests.exceptions.RequestException, ValueError) as e:
                 return {"success": False, "error": str(e)}
 
         return {"success": False, "error": "No authentication credentials provided"}
@@ -146,8 +204,8 @@ class SailPointIdentityNowService(BaseService):
         client_secret = payload_task.creds.envs.get("SAILPOINT_CLIENT_SECRET")
         tenant_name = payload_task.creds.envs.get("SAILPOINT_TENANTNAME")
         tenant_domain = payload_task.creds.envs.get("SAILPOINT_TENANTDOMAIN")
-        base_url = f"https://{tenant_name}.api.{tenant_domain}.com"
-        token_url = f"https://{tenant_name}.api.{tenant_domain}.com/oauth/token"
+        base_url = sailpoint_api_base(tenant_name, tenant_domain)
+        token_url = f"{base_url}/oauth/token"
 
         config = sailpoint.Configuration()
         config.client_id = client_id
@@ -183,7 +241,10 @@ class SailPointIdentityNowService(BaseService):
     def generate_rest_api_creds(self):
         headers = {"Content-Type": "application/x-www-form-urlencoded"}
 
-        user_endpoint = f"https://{self.integration.tenantname}.api.{self.integration.tenantdomain}.com/oauth/token"
+        api_base = sailpoint_api_base(
+            self.integration.tenantname, self.integration.tenantdomain
+        )
+        user_endpoint = f"{api_base}/oauth/token"
         response = requests.post(
             user_endpoint,
             headers=headers,
@@ -196,7 +257,7 @@ class SailPointIdentityNowService(BaseService):
         data = response.json()
         token = data.get("access_token")
         return RestAPICreds(
-            base_url=f"https://{self.integration.tenantname}.api.{self.integration.tenantdomain}.com/v2025",
+            base_url=f"{api_base}/v2025",
             headers={
                 "Authorization": f"Bearer {token}",
                 "X-SailPoint-Experimental": "true"

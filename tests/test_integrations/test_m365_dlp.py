@@ -150,7 +150,7 @@ class TestM365DLP:
                 with patch.object(
                     M365DLPService, "_get_access_token", return_value="dummy-token"
                 ), patch(
-                    "autobotAI_integrations.requests.request",
+                    "requests.Session.request",
                     return_value=alerts_response,
                 ):
                     task = sample_restapi_task(

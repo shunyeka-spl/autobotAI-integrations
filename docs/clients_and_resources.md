@@ -138,9 +138,49 @@ This client is based Coralogix API to query the logs.
 
 
 ## CrowdStrike
+#### Python Integration:
+
+- **Client: `detects`**
+  - **Library**: `falconpy` (`Detects`)
+  - **Package**: `crowdstrike-falconpy`
+  - **Documentation URL**: <a href='https://github.com/crowdstrike/falconpy' target='_blank'>Link to Documentation</a>
+
+- **Client: `hosts`**
+  - **Library**: `falconpy` (`Hosts`)
+  - **Package**: `crowdstrike-falconpy`
+
+- **Client: `incidents`**
+  - **Library**: `falconpy` (`Incidents`)
+  - **Package**: `crowdstrike-falconpy`
+
+- **Client: `alerts`**
+  - **Library**: `falconpy` (`Alerts`)
+  - **Package**: `crowdstrike-falconpy`
+
+- **Client: `real_time_response`**
+  - **Library**: `falconpy` (`RealTimeResponse`)
+  - **Package**: `crowdstrike-falconpy`
+
+- **Client: `identity_protection`**
+  - **Library**: `falconpy` (`IdentityProtection`)
+  - **Package**: `crowdstrike-falconpy`
 
 #### Steampipe Integration:
 - **Plugin Documentation**: <a href='https://hub.steampipe.io/plugins/turbot/crowdstrike' target='_blank'>Steampipe Plugin Documentation</a> 
+
+## Cymulate
+#### Python Integration:
+
+- **Client: `cymulate_api`**
+  - **Library**: `requests.Session` (pre-configured with `base_url` and `x-token` header)
+  - **Package**: `requests` (built-in)
+
+- **Client: `cymulate`**
+  - **Library**: `cymulate_oauth2_client`
+  - **Package**: `cymulate-oauth2-client`
+
+#### REST API & MCP Integration:
+- Supports `REST_API` (`open_api.json`), `PYTHON_SDK`, and `MCP_SERVER` (`mcp_servers.json`).
 
 ## Datadog
 #### Python Integration:
@@ -3894,6 +3934,27 @@ This client is based Coralogix API to query the logs.
 #### Steampipe Integration:
 - **Plugin Documentation**: <a href='https://hub.steampipe.io/plugins/turbot/openai' target='_blank'>Steampipe Plugin Documentation</a> 
 
+## Orca Security
+#### Python Integration:
+
+- **Client: `orca_security`**
+  - **Library**: `requests.Session` (pre-configured with `base_url` and `Authorization: Token <api_token>` header)
+  - **Package**: `requests` (built-in)
+  - **Documentation URL**: <a href='https://docs.orcasecurity.io' target='_blank'>Link to Documentation</a>
+
+#### REST API Integration:
+- Supports `REST_API` (`open_api.json`, including `POST /api/serving-layer/query` with `Authorization: Token <api_token>`) and `PYTHON_SDK`.
+
+## Proofpoint ITM (Endpoint DLP)
+#### Python Integration:
+
+- **Client: `proofpoint_itm`**
+  - **Library**: `requests.Session` (pre-configured with `base_url` and OAuth 2.0 `Authorization: Bearer <access_token>` header)
+  - **Package**: `requests` (built-in)
+
+#### REST API Integration:
+- Supports `REST_API` (`open_api.json`) and `PYTHON_SDK`.
+
 ## Prometheus
 #### Python Integration:
 
@@ -3908,6 +3969,20 @@ This client is based Coralogix API to query the logs.
 ## Python
 #### Python Integration:
 
+
+## Recorded Future
+#### Python Integration:
+
+- **Client: `recorded_future`**
+  - **Library**: `psengine` (`RFClient`)
+  - **Package**: `psengine`
+  - **Documentation URL**: <a href='https://recordedfuture-professionalservices.github.io/psengine/latest/' target='_blank'>Link to Documentation</a>
+
+- **Additional `psengine` Clients**: `analyst_notes` (`AnalystNoteMgr`), `attack_surface` (`AttackSurfaceMgr`), `classic_alerts` (`ClassicAlertMgr`), `collective_insights` (`CollectiveInsights`), `detection` (`DetectionMgr`), `enrich` (`LookupMgr`), `soar`, `entity_lists`, `entity_match`, `fusion`, `identity`, `links`, `malware_intel`, `auto_sigma`, `auto_yara`, `playbook_alerts`, `risk_history`, `risk_rules`, `risklists`, `sandbox`, `threat_maps`
+  - **Package**: `psengine`
+
+#### REST API Integration:
+- Supports `REST_API` (`open_api.json` with `X-RFToken`) and `PYTHON_SDK`.
 
 ## Shodan
 #### Python Integration:

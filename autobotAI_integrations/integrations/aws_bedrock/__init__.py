@@ -3,6 +3,7 @@ import traceback
 from typing import Any, Dict, List, Optional, Type, Union
 
 import json
+from botocore.config import Config as BotocoreConfig
 from botocore.exceptions import ClientError
 from pydantic import Field, model_validator
 from pathlib import Path
@@ -23,6 +24,13 @@ from autobotAI_integrations.models import (
 )
 from autobotAI_integrations.utils.aws_region import resolve_aws_sub_integration_region
 from autobotAI_integrations.utils.boto3_helper import Boto3Helper
+from autobotAI_integrations.utils.llm_model_listing import (
+    bedrock_foundation_is_text,
+    bedrock_model_key,
+    bedrock_profile_is_text,
+    report_from_live_fetch,
+    tested_models_from_details,
+)
 from autobotAI_integrations.utils.logging_config import logger
 
 
@@ -77,17 +85,30 @@ class AWSBedrockService(AIBaseService):
         if not isinstance(integration, AWSBedrockIntegration):
             integration = AWSBedrockIntegration(**integration)
         super().__init__(ctx, integration)
+        self._boto3_helper = None
+        self._clients = {}
 
-    def _get_aws_client(self, aws_client_name: str):
+    def _get_aws_client(
+        self,
+        aws_client_name: str,
+        region_name: Optional[str] = None,
+        botocore_config: Optional[BotocoreConfig] = None,
+    ):
+        target_region = region_name or self.integration.region
+        cache_key = f"{aws_client_name}:{target_region}:{id(botocore_config) if botocore_config else 'default'}"
+        if cache_key in self._clients:
+            return self._clients[cache_key]
+
         if self.integration.roleArn not in ["None", None]:
-            boto3_helper = Boto3Helper(
-                self.ctx, integration=self.integration.dump_all_data()
-            )
-            return boto3_helper.get_client(
-                aws_client_name, region_name=self.integration.region
+            if not self._boto3_helper:
+                self._boto3_helper = Boto3Helper(
+                    self.ctx, integration=self.integration.dump_all_data()
+                )
+            client = self._boto3_helper.get_client(
+                aws_client_name, region_name=target_region, config=botocore_config
             )
         else:
-            return _boto3().client(
+            client = _boto3().client(
                 aws_client_name,
                 aws_access_key_id=str(self.integration.access_key),
                 aws_secret_access_key=str(self.integration.secret_key),
@@ -96,46 +117,183 @@ class AWSBedrockService(AIBaseService):
                     if self.integration.session_token not in [None, "None"]
                     else None
                 ),
-                region_name=self.integration.region,
+                region_name=target_region,
+                config=botocore_config,
             )
+        self._clients[cache_key] = client
+        return client
 
     def _test_integration(self) -> dict:
         try:
-            bedrock_client = self._get_aws_client("bedrock")
-            models = [
-                {**model, "name": model["modelId"]}
-                for model in bedrock_client.list_foundation_models()["modelSummaries"]
-            ]
+            # 1. Retrieve and set AWS Account ID via STS
             sts_client = self._get_aws_client("sts")
             identity_data = sts_client.get_caller_identity()
             account_id = str(identity_data["Account"])
             self.integration.account_id = account_id
-            return {"success": True}
+
+            # 2. Primary check: Live inference call to Nova 2 Lite (global inference profile)
+            nova_model = "global.amazon.nova-2-lite-v1:0"
+            bedrock_runtime = self._get_aws_client("bedrock-runtime")
+            nova_error_msg = None
+
+            try:
+                response = bedrock_runtime.converse(
+                    modelId=nova_model,
+                    messages=[{"role": "user", "content": [{"text": "ping"}]}],
+                    inferenceConfig={"maxTokens": 1, "temperature": 0.0},
+                )
+                logger.info(
+                    f"AWS Bedrock Nova 2 Lite live response: output={response.get('output')} "
+                    f"usage={response.get('usage')} metrics={response.get('metrics')} "
+                    f"status_code={response.get('ResponseMetadata', {}).get('HTTPStatusCode')}"
+                )
+                return {
+                    "success": True,
+                    "message": "AWS Bedrock integration active (verified via Nova 2 Lite live invocation).",
+                }
+            except ClientError as e:
+                code = e.response.get("Error", {}).get("Code", "ClientError")
+                msg = e.response.get("Error", {}).get("Message", str(e))
+                nova_error_msg = f"{code}: {msg}"
+                logger.warning(
+                    f"AWS Bedrock live model test failed for '{nova_model}' ({code}): {msg}. Attempting fallback..."
+                )
+            except Exception as e:
+                nova_error_msg = str(e)
+                logger.warning(
+                    f"AWS Bedrock live model test failed for '{nova_model}': {e}. Attempting fallback..."
+                )
+
+            # 3. Fallback check: List foundation models to verify control-plane access
+            bedrock_client = self._get_aws_client("bedrock")
+            bedrock_client.list_foundation_models()
+
+            return {
+                "success": True,
+                "warning_title": "Bedrock Model Warning",
+                "warning": (
+                    f"Live model test for '{nova_model}' failed ({nova_error_msg}). "
+                    "Integration is active via fallback verification (ListFoundationModels). "
+                    "The model may be deprecated, updated, or missing Model Access in your AWS Bedrock console."
+                ),
+            }
         except ClientError as e:
-            logger.error(str(e))
-            logger.error(traceback.format_exc())
-            return {"success": False, "error": "Integration Failed!"}
+            error_code = e.response.get("Error", {}).get("Code", "ClientError")
+            error_msg = e.response.get("Error", {}).get("Message", str(e))
+            logger.error(f"AWS Bedrock integration test failed ({error_code}): {error_msg}")
+            return {"success": False, "error": f"{error_code}: {error_msg}"}
         except Exception as e:
             logger.error(str(e))
             logger.error(traceback.format_exc())
-            return {"success": False, "error": "Integration Failed!"}
+            return {"success": False, "error": f"Integration Test Failed: {str(e)}"}
+
+    def test_model(self, model: str) -> dict:
+        """Lightweight live verification of a specific model on AWS Bedrock."""
+        import time
+        try:
+            target_region = self.integration.region or "ap-south-1"
+            if model.startswith("us.") and not (target_region or "").startswith("us-"):
+                target_region = "us-east-1"
+            elif model.startswith("eu.") and not (target_region or "").startswith("eu-"):
+                target_region = "eu-central-1"
+            elif model.startswith("apac.") or model.startswith("in."):
+                target_region = "ap-south-1"
+
+            fast_config = BotocoreConfig(
+                connect_timeout=6,
+                read_timeout=15,
+                retries={"max_attempts": 1},
+            )
+            bedrock_runtime = self._get_aws_client(
+                "bedrock-runtime",
+                region_name=target_region,
+                botocore_config=fast_config,
+            )
+            start_t = time.time()
+            response = bedrock_runtime.converse(
+                modelId=model,
+                messages=[{"role": "user", "content": [{"text": "ping"}]}],
+                inferenceConfig={"maxTokens": 16},
+            )
+            latency_ms = response.get("metrics", {}).get("latencyMs") or int(
+                (time.time() - start_t) * 1000
+            )
+            return {
+                "success": True,
+                "model": model,
+                "latency_ms": latency_ms,
+            }
+        except ClientError as e:
+            code = e.response.get("Error", {}).get("Code", "ClientError")
+            msg = e.response.get("Error", {}).get("Message", str(e))
+            return {"success": False, "model": model, "error": f"{code}: {msg}"}
+        except Exception as e:
+            return {"success": False, "model": model, "error": str(e)}
 
     def get_integration_specific_details(self) -> dict:
         try:
-            available_models = [
+            # Unusable credentials must still surface as an error here.
+            self._get_aws_client("bedrock")
+            prefix = (
+                "apac."
+                if (self.integration.region or "").startswith("ap-")
+                else ("eu." if (self.integration.region or "").startswith("eu-") else "us.")
+            )
+
+            default_top_models = [
+                "global.anthropic.claude-opus-5-5",
+                "global.openai.gpt-5.6-sol",
+                "global.xai.grok-4.7",
+                "global.xai.grok-4.6",
+                "global.anthropic.claude-haiku-4-5-20251001-v1:0",
                 "global.anthropic.claude-sonnet-5",
-                "global.anthropic.claude-fable-5",
+                "global.anthropic.claude-opus-5",
                 "global.anthropic.claude-sonnet-4-6",
                 "global.anthropic.claude-opus-4-6-v1",
-                "global.anthropic.claude-haiku-4-5-20251001-v1:0",
+                f"{prefix}amazon.nova-lite-v1:0",
                 "global.amazon.nova-2-lite-v1:0",
-            ]
-            regions = [
-                region["RegionName"]
-                for region in self._get_aws_client("ec2").describe_regions()["Regions"]
+                "global.anthropic.claude-opus-4-8",
+                "global.anthropic.claude-haiku-5-5",
+                "global.anthropic.claude-sonnet-5-5",
+                "global.openai.gpt-6.1-sol",
+                "global.openai.gpt-6.1-terra",
+                "global.openai.gpt-5.6-terra",
+                "global.openai.gpt-5.4",
+                "global.zai.glm-5.3",
+                "zai.glm-5",
+                "global.moonshotai.kimi-k3.1",
+                "deepseek.v3.2",
+                "google.gemma-3-27b-it",
+                "global.anthropic.claude-sonnet-5-6",
+                "global.anthropic.claude-opus-5-6",
+                "global.anthropic.claude-fable-5-2",
+                "global.anthropic.claude-fable-5-1",
+                "global.openai.gpt-6.3-astra",
+                "global.openai.gpt-6.2-sol",
+                "global.openai.gpt-6.2-astra",
+                "global.openai.gpt-6-sol",
+                "global.openai.gpt-6-astra",
+                "global.openai.gpt-6-luna",
+                "global.openai.gpt-5.6-luna",
+                "global.amazon.ergo-1.0",
+                "global.zai.glm-5.4",
+                "global.moonshotai.kimi-k3",
             ]
 
-            if self.integration.region not in regions:
+            available_models = default_top_models
+
+            try:
+                from autobotAI_integrations.utils.boto3_helper import regions as standard_aws_regions
+                regions = [r["id"] for r in standard_aws_regions] if standard_aws_regions else []
+            except Exception:
+                regions = []
+
+            if not regions:
+                regions = [
+                    "us-east-1", "us-west-2", "ap-south-1", "ap-southeast-1", "ap-northeast-1", "eu-central-1", "eu-west-1"
+                ]
+
+            if self.integration.region and self.integration.region not in regions:
                 regions.append(self.integration.region)
 
             return {
@@ -152,6 +310,52 @@ class AWSBedrockService(AIBaseService):
         except Exception as e:
             logger.warn(f"Error fetching integration details: {e}")
             return {"error": "Details cannot be fetched"}
+
+    def _list_bedrock_inference_profiles(self, bedrock) -> List[str]:
+        profiles: List[str] = []
+        token = None
+        for _ in range(20):
+            kwargs = {"typeEquals": "SYSTEM_DEFINED"}
+            if token:
+                kwargs["nextToken"] = token
+            response = bedrock.list_inference_profiles(**kwargs)
+            for profile in response.get("inferenceProfileSummaries", []) or []:
+                profile_id = profile.get("inferenceProfileId")
+                if profile_id and bedrock_profile_is_text(profile_id):
+                    profiles.append(profile_id)
+            token = response.get("nextToken")
+            if not token:
+                break
+        return profiles
+
+    def _list_bedrock_foundation_models(self, bedrock) -> List[str]:
+        try:
+            response = bedrock.list_foundation_models(byOutputModality="TEXT")
+        except Exception:
+            response = bedrock.list_foundation_models()
+        models = []
+        for summary in response.get("modelSummaries", []) or []:
+            if isinstance(summary, dict) and bedrock_foundation_is_text(summary):
+                model_id = summary.get("modelId")
+                if model_id:
+                    models.append(model_id)
+        return models
+
+    def _list_live_text_models(self) -> List[str]:
+        bedrock = self._get_aws_client("bedrock")
+        return self._list_bedrock_inference_profiles(
+            bedrock
+        ) + self._list_bedrock_foundation_models(bedrock)
+
+    def list_llm_models(self) -> dict:
+        return report_from_live_fetch(
+            integration_id=self.integration.accountId,
+            integration_type="aws_bedrock",
+            tested_models=tested_models_from_details(self.get_integration_specific_details()),
+            live_source="bedrock.list_inference_profiles+list_foundation_models",
+            fetch=self._list_live_text_models,
+            match_key=bedrock_model_key,
+        )
 
     @staticmethod
     def get_forms():
@@ -317,7 +521,9 @@ class AWSBedrockService(AIBaseService):
         self, model: str, tools, system_prompt: str, options: dict = {}, credentials: Optional[dict] = None
     ):
         from pydantic_ai import Agent
-        from autobotAI_integrations.utils.model_helpers import bedrock_model_rejects_temperature
+        from autobotAI_integrations.utils.model_helpers import (
+            bedrock_model_supports_extended_cache_ttl,
+        )
 
         options = options.copy() if options else {}
 
@@ -326,22 +532,44 @@ class AWSBedrockService(AIBaseService):
 
         model_instance = self.get_pydantic_model(model,credentials=credentials)
 
-        provider_settings = (options.pop("model_settings", {}) or {}).copy()
+        from autobotAI_integrations.utils.agent_settings import (
+            prepare_agent_model_settings,
+        )
 
-        t = provider_settings.get("temperature")
-        if t is not None and bedrock_model_rejects_temperature(model):
-            provider_settings.pop("temperature", None)
+        provider_settings = prepare_agent_model_settings(
+            "aws_bedrock", model, options.pop("model_settings", {}) or {}
+        )
 
         enable_caching = provider_settings.pop("enable_prompt_caching", True)
         if enable_caching:
             try:
                 from pydantic_ai.models.bedrock import BedrockModelSettings
+
+                # `True` emits a bare `{"cachePoint": {"type": "default"}}`,
+                # whose TTL is already Bedrock's 5-minute default. Passing the
+                # STRING "5m" instead adds an explicit `ttl` field, which
+                # Bedrock reads as *extended TTL* caching and rejects on every
+                # non-Anthropic model:
+                #     ValidationException: Extended TTL prompt caching is only
+                #     supported for Anthropic models
+                # (hit on global.amazon.nova-2-lite-v1:0). Only Anthropic model
+                # ids get a ttl string, and only when one is explicitly asked
+                # for via `prompt_cache_ttl`.
+                requested_ttl = provider_settings.pop("prompt_cache_ttl", None)
+                if requested_ttl in ("5m", "1h") and bedrock_model_supports_extended_cache_ttl(
+                    model
+                ):
+                    cache_setting = requested_ttl
+                else:
+                    cache_setting = True
                 provider_settings.update(BedrockModelSettings(
-                    bedrock_cache_instructions='5m',
-                    bedrock_cache_tool_definitions='5m'
+                    bedrock_cache_instructions=cache_setting,
+                    bedrock_cache_tool_definitions=cache_setting
                 ))
             except ImportError:
                 pass
+        else:
+            provider_settings.pop("prompt_cache_ttl", None)
 
         if provider_settings:
             options["model_settings"] = provider_settings
@@ -351,13 +579,17 @@ class AWSBedrockService(AIBaseService):
         )
 
     def get_pydantic_model(self, model_name: str, credentials: Optional[dict] = None):
-        from pydantic_ai.models.bedrock import BedrockConverseModel
         from pydantic_ai.providers.bedrock import BedrockProvider
+
+        from autobotAI_integrations.utils.bedrock_fallback import build_model
 
         if not credentials:
             credentials = self._temp_credentials()
-  
-        model = BedrockConverseModel(
+
+        # build_model, not BedrockConverseModel: a 400 that names an
+        # unsupported inference field is retried once without that field
+        # instead of failing the run. See utils/bedrock_fallback.py.
+        model = build_model(
             model_name=model_name,
             provider=BedrockProvider(
                 aws_access_key_id=credentials.get("AWS_ACCESS_KEY_ID"),
@@ -370,10 +602,11 @@ class AWSBedrockService(AIBaseService):
 
     @staticmethod
     def build_model_from_credentials(model_name: str, credentials: dict):
-        from pydantic_ai.models.bedrock import BedrockConverseModel
         from pydantic_ai.providers.bedrock import BedrockProvider
 
-        return BedrockConverseModel(
+        from autobotAI_integrations.utils.bedrock_fallback import build_model
+
+        return build_model(
             model_name=model_name,
             provider=BedrockProvider(
                 aws_access_key_id=credentials.get("access_key"),

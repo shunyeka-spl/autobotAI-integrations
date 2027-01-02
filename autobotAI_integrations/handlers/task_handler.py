@@ -20,7 +20,8 @@ def handle_task(task: PayloadTask) -> TaskResult:
     if not isinstance(task, PayloadTask):
         logger.error("Task must be of type PayloadTask")
 
-    logger.debug("Task: {}".format(task))
+    # Never log the task itself: it carries the integration's credentials.
+    logger.debug("Task type: %s, integration type: %s", task.connection_interface, task.context.integration.cspName)
     integration = IntegrationSchema.model_validate(task.context.integration)
     service = integration_service_factory.get_service(None, integration)
 

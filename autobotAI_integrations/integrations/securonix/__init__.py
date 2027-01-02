@@ -1,4 +1,4 @@
-from typing import Optional, Type, Union
+from typing import List, Optional, Type, Union
 
 import requests
 from pydantic import Field
@@ -7,6 +7,9 @@ from autobotAI_integrations import (
     BaseSchema,
     BaseService,
     ConnectionInterfaces,
+    PayloadTask,
+    SDKClient,
+    SDKCreds,
 )
 from autobotAI_integrations.models import IntegrationCategory, RestAPICreds
 
@@ -154,7 +157,10 @@ class SecuronixService(BaseService):
 
     @staticmethod
     def supported_connection_interfaces():
-        return [ConnectionInterfaces.REST_API]
+        return [
+            ConnectionInterfaces.REST_API,
+            ConnectionInterfaces.PYTHON_SDK,
+        ]
 
     def generate_rest_api_creds(self) -> RestAPICreds:
         return RestAPICreds(
@@ -164,3 +170,35 @@ class SecuronixService(BaseService):
                 "Content-Type": "application/json",
             },
         )
+
+    def generate_python_sdk_creds(self) -> SDKCreds:
+        return SDKCreds(
+            envs={
+                "SECURONIX_BASE_URL": (self.integration.base_url or "").rstrip("/"),
+                "SECURONIX_TOKEN": self.integration.token or "",
+            }
+        )
+
+    def build_python_exec_combinations_hook(
+        self, payload_task: PayloadTask, client_definitions: List[SDKClient]
+    ) -> list:
+        envs = payload_task.creds.envs or {}
+        base_url = (envs.get("SECURONIX_BASE_URL") or "").rstrip("/")
+        token = envs.get("SECURONIX_TOKEN") or ""
+
+        session = requests.Session()
+        session.base_url = base_url
+        session.headers.update(
+            {
+                "token": token,
+                "Content-Type": "application/json",
+            }
+        )
+
+        return [
+            {
+                "clients": {"securonix": session},
+                "params": self.prepare_params(payload_task.params),
+                "context": payload_task.context,
+            }
+        ]

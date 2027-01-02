@@ -10,6 +10,10 @@ from pydantic import Field
 
 from autobotAI_integrations.models import IntegrationCategory, RestAPICreds, SDKClient, SDKCreds
 from autobotAI_integrations.payload_schema import PayloadTask
+from autobotAI_integrations.utils.llm_model_listing import (
+    build_llm_model_report,
+    tested_models_from_details,
+)
 
 
 class PerplexityIntegration(BaseSchema):
@@ -46,6 +50,20 @@ class PerplexityService(BaseService):
             }
         except Exception as e:
             return {"error": "Details can not be fetched"}
+
+    def list_llm_models(self) -> dict:
+        # GET /v1/models lists the Agent API's models. This integration calls
+        # the chat completions API, which has no model listing of its own.
+        return build_llm_model_report(
+            integration_id=self.integration.accountId,
+            integration_type="perplexity",
+            tested_models=tested_models_from_details(self.get_integration_specific_details()),
+            live_supported=False,
+            live_reason=(
+                "Perplexity has no live model list for the chat API this integration "
+                "uses. tested_models is the catalog autobotAI lists."
+            ),
+        )
 
     def _test_integration(self) -> dict:
         response = requests.post(

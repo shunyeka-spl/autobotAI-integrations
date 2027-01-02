@@ -3,7 +3,7 @@ import re
 from typing import List, Optional, Type, Union
 
 import requests
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from autobotAI_integrations import (
     BaseSchema,
@@ -15,8 +15,24 @@ from autobotAI_integrations import (
     SDKCreds,
 )
 from autobotAI_integrations.models import IntegrationCategory
+from autobotAI_integrations.utils.host_validation import normalize_dns_label
 
 ONEAPI_BASE_URL = "https://api.zsapi.net"
+ZSLOGIN_SUFFIX = ".zslogin.net"
+
+
+def normalize_vanity_domain(value: Optional[str]) -> Optional[str]:
+    """Return the vanity domain as a single DNS label.
+
+    The value is placed into https://{vanity_domain}.zslogin.net, so it must not
+    be able to change the host. A pasted "acme.zslogin.net" is reduced to "acme".
+    """
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    cleaned = value.strip() if isinstance(value, str) else value
+    if isinstance(cleaned, str) and cleaned.lower().endswith(ZSLOGIN_SUFFIX):
+        cleaned = cleaned[: -len(ZSLOGIN_SUFFIX)]
+    return normalize_dns_label(cleaned, "Vanity domain")
 
 
 def _parse_error_response(response: requests.Response) -> str:
@@ -91,7 +107,10 @@ def _get_token(client_id: str, client_secret: str, vanity_domain: str) -> str:
     Authenticate to Zscaler OneAPI using the OAuth2 client_credentials grant.
     Returns a Bearer access token on success or raises on failure.
     """
-    token_url = f"https://{vanity_domain.strip()}.zslogin.net/oauth2/v1/token"
+    label = normalize_vanity_domain(vanity_domain)
+    if not label:
+        raise ValueError("Vanity domain is required")
+    token_url = f"https://{label}{ZSLOGIN_SUFFIX}/oauth2/v1/token"
     response = requests.post(
         token_url,
         data={
@@ -129,6 +148,11 @@ class ZscalerIntegration(BaseSchema):
         "advanced threat protection, data loss prevention, and zero trust connectivity "
         "for users, workloads, and devices across ZIA, ZPA, ZDX, and more."
     )
+
+    @field_validator("vanity_domain", mode="before")
+    @classmethod
+    def validate_vanity_domain(cls, value: Optional[str]) -> Optional[str]:
+        return normalize_vanity_domain(value)
 
 
 class ZscalerService(BaseService):

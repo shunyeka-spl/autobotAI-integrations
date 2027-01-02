@@ -3,6 +3,7 @@ import os
 from typing import List, Optional, Dict, Any
 from pathlib import Path
 
+import requests
 from pydantic import Field, field_validator
 
 from autobotAI_integrations import (
@@ -18,7 +19,16 @@ from autobotAI_integrations import (
     list_of_unique_elements,
 )
 from autobotAI_integrations.models import IntegrationCategory
+from autobotAI_integrations.utils.llm_model_listing import (
+    build_llm_model_report,
+    id_looks_non_text,
+    tested_models_from_details,
+)
 from autobotAI_integrations.utils.logging_config import logger
+
+# Microsoft moved deployment listing to the management API, which needs an Entra
+# token. These older versions are the ones reported to still answer an API key.
+_DEPLOYMENT_LIST_API_VERSIONS = ("2023-03-15-preview", "2022-12-01")
 
 
 class AzureFoundryOpenAIIntegration(BaseSchema):
@@ -89,6 +99,9 @@ class AzureOpenAIService(AIBaseService):
             # Hardcoded models first so canonical names win over a
             # case-variant test_model; then append test_model if unique.
             model_candidates = [
+                "gpt-6-sol",
+                "gpt-6-luna",
+                "gpt-5.6-sol",
                 "gpt-5.5",
                 "gpt-5",
                 "gpt-5-mini",
@@ -121,6 +134,82 @@ class AzureOpenAIService(AIBaseService):
             }
         except Exception as e:
             return {"error": "Details can not be fetched"}
+
+    def _list_azure_deployments(self) -> Optional[List[Dict[str, str]]]:
+        """Text deployments as {"deployment", "model"}, or None when listing is unavailable."""
+        for version in _DEPLOYMENT_LIST_API_VERSIONS:
+            try:
+                response = requests.get(
+                    f"{self.integration.azure_endpoint}/openai/deployments",
+                    params={"api-version": version},
+                    headers={"api-key": self.integration.api_key or ""},
+                    timeout=10,
+                    # requests forwards a custom api-key header across redirects.
+                    allow_redirects=False,
+                )
+                if response.status_code != 200:
+                    logger.info(
+                        "Azure Foundry deployment listing returned HTTP %s for api-version %s",
+                        response.status_code,
+                        version,
+                    )
+                    continue
+                rows = response.json().get("data")
+            except Exception as e:
+                logger.warning(f"Azure Foundry deployment listing failed: {e}")
+                continue
+            if isinstance(rows, list):
+                return self._text_deployments(rows)
+        return None
+
+    @staticmethod
+    def _text_deployments(rows: list) -> List[Dict[str, str]]:
+        deployments = []
+        for row in rows:
+            if not isinstance(row, dict) or not row.get("id"):
+                continue
+            if row.get("status") and row["status"] != "succeeded":
+                continue
+            name = str(row["id"])
+            model = str(row.get("model") or name)
+            if not id_looks_non_text(model):
+                deployments.append({"deployment": name, "model": model})
+        return deployments
+
+    def list_llm_models(self) -> dict:
+        tested = tested_models_from_details(self.get_integration_specific_details())
+        configured = (self.integration.test_model or "").strip()
+        extra: Dict[str, Any] = {"configured_deployment": configured} if configured else {}
+        deployments = self._list_azure_deployments()
+        if deployments is None:
+            return build_llm_model_report(
+                integration_id=self.integration.accountId,
+                integration_type="azure_foundry_openai",
+                tested_models=tested,
+                live_supported=False,
+                live_reason=(
+                    "This Azure Foundry account did not return a deployment list "
+                    "with the stored endpoint and API key. Use a deployment name "
+                    "from the Azure portal."
+                ),
+                extra=extra,
+            )
+        # Calls use the deployment name, which the customer picks freely, while
+        # the catalog holds model names. Compare on the model behind each name.
+        model_by_deployment = {
+            item["deployment"].lower(): item["model"].lower() for item in deployments
+        }
+        extra["deployments"] = deployments
+        return build_llm_model_report(
+            integration_id=self.integration.accountId,
+            integration_type="azure_foundry_openai",
+            tested_models=tested,
+            available_models=[item["deployment"] for item in deployments],
+            live_supported=True,
+            live_source="azure.openai.deployments",
+            extra=extra,
+            match_key=lambda name: model_by_deployment.get(name.lower(), name.lower()),
+        )
 
     @staticmethod
     def ai_prompt_python_template():
@@ -191,7 +280,7 @@ class AzureOpenAIService(AIBaseService):
                     "type": "text",
                     "label": "OpenAI Model to test the integration with (NOTE: ENABLE `text-embedding-3-small` BEFORE USING MEMORY SPACES)",
                     "placeholder": "gpt-4o-mini",
-                    "required": False,
+                    "required": True,
                 }
             ],
         }
@@ -306,8 +395,10 @@ class AzureOpenAIService(AIBaseService):
         options: dict = {},
     ):
         from pydantic_ai import Agent
+        from autobotAI_integrations.utils.agent_settings import prepare_agent_options
 
         model_instance = self.get_pydantic_model(model)
+        options = prepare_agent_options("azure_foundry_openai", model, options)
 
         return Agent(
             model_instance,
@@ -319,12 +410,15 @@ class AzureOpenAIService(AIBaseService):
     def get_pydantic_model(self, model_name: str):
         from pydantic_ai.models.openai import OpenAIResponsesModel
         from pydantic_ai.providers.openai import OpenAIProvider
+        from autobotAI_integrations.utils.model_helpers import openai_profile_overrides
+
         model = OpenAIResponsesModel(
             model_name=model_name,
             provider=OpenAIProvider(
                 api_key=self.integration.api_key,
                 base_url=f"{self.integration.azure_endpoint}/openai/{self.integration.azure_api_version}/"
             ),
+            profile=openai_profile_overrides(model_name) or None,
         )
         return model
 
@@ -332,6 +426,7 @@ class AzureOpenAIService(AIBaseService):
     def build_model_from_credentials(model_name: str, credentials: dict):
         from pydantic_ai.models.openai import OpenAIResponsesModel
         from pydantic_ai.providers.openai import OpenAIProvider
+        from autobotAI_integrations.utils.model_helpers import openai_profile_overrides
 
         return OpenAIResponsesModel(
             model_name=model_name,
@@ -339,6 +434,7 @@ class AzureOpenAIService(AIBaseService):
                 api_key=credentials.get("api_key"),
                 base_url=credentials.get("base_url"),
             ),
+            profile=openai_profile_overrides(model_name) or None,
         )
 
     def load_llama_index_embedding_model(self, model_name: Optional[str] = None, **kwargs):
@@ -366,14 +462,39 @@ class AzureOpenAIService(AIBaseService):
         return embed_model
 
     def load_llama_index_llm(self, model, **kwargs):
-        from llama_index.llms.openai import OpenAI
+        from autobotAI_integrations.utils.llama_index_helpers import (
+            build_openai_compatible_llm,
+            llama_index_knows_openai_model,
+            openai_context_window,
+        )
+        from autobotAI_integrations.utils.model_helpers import model_rejects_temperature
 
-        llm = OpenAI(
+        api_base = f"{self.integration.azure_endpoint}/openai/{self.integration.azure_api_version}/"
+
+        # llama-index's OpenAI class raises "Unknown model" for anything outside
+        # its built-in table (gpt-6-luna, renamed deployments) and always sends
+        # temperature. Known models keep the class they have always used.
+        if llama_index_knows_openai_model(model) and not model_rejects_temperature(model):
+            from llama_index.llms.openai import OpenAI
+
+            return OpenAI(
+                api_key=self.integration.api_key,
+                api_base=api_base,
+                model=model,
+                **kwargs)
+
+        # Every Azure Foundry OpenAI deployment is a chat model with tool
+        # calling; declare it rather than letting llama-index guess from the
+        # name.
+        kwargs.setdefault("context_window", openai_context_window(model))
+        return build_openai_compatible_llm(
+            model,
             api_key=self.integration.api_key,
-            api_base=f"{self.integration.azure_endpoint}/openai/{self.integration.azure_api_version}/",
-            model=model,
-            **kwargs)
-        return llm
+            api_base=api_base,
+            is_chat_model=True,
+            is_function_calling_model=True,
+            **kwargs,
+        )
 
     def generate_llm_credentials(self):
         api_version = self.integration.azure_api_version or "v1"

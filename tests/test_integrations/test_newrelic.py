@@ -57,19 +57,19 @@ class TestClassNewrelic:
 
     def test_newrelic_credentials_generation(self, sample_integration_dict):
         integration = sample_integration_dict("newrelic", {
-            "api_key": "NRAK-MYNEWRELICUSERKEY123",
+            "api_key": "fake-us-key",
             "region": "us",
         })
         service = integration_service_factory.get_service(None, integration)
         mcp_creds = service.generate_mcp_creds()
-        assert mcp_creds.headers.get("Api-Key") == "NRAK-MYNEWRELICUSERKEY123"
+        assert mcp_creds.headers.get("Api-Key") == "fake-us-key"
 
         # EU region test
         integration_eu = sample_integration_dict("newrelic", {
-            "api_key": "NRAK-MYNEWRELICUSERKEYEU",
+            "api_key": "fake-eu-key",
             "region": "eu",
         })
         service_eu = integration_service_factory.get_service(None, integration_eu)
         mcp_creds_eu = service_eu.generate_mcp_creds()
-        assert mcp_creds_eu.headers.get("Api-Key") == "NRAK-MYNEWRELICUSERKEYEU"
+        assert mcp_creds_eu.headers.get("Api-Key") == "fake-eu-key"
 

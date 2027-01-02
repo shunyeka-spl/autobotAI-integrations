@@ -1,6 +1,8 @@
+import base64
 from typing import List, Optional, Type, Union
+from urllib.parse import urlparse
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from autobotAI_integrations import (
     BaseSchema,
     BaseService,
@@ -19,12 +21,32 @@ from autobotAI_integrations.models import (
 class GrafanaIntegrations(BaseSchema):
     host_url: Optional[str] = None
     auth_key: Optional[str] = Field(default=None, exclude=True)
+    # Turn off only for self-hosted Grafana with a self-signed or private CA certificate.
+    verify_ssl: bool = True
+    # Streamable HTTP endpoint of the customer's own mcp-grafana server.
+    mcp_url: Optional[str] = None
 
     category: Optional[str] = IntegrationCategory.MONITORING_TOOLS.value
     description: Optional[str] = (
         "Grafana is an open-source observability platform for querying, visualizing, and alerting on metrics, logs, and traces."
     )
 
+    @field_validator("verify_ssl", mode="before")
+    @classmethod
+    def default_verify_ssl(cls, value):
+        # An untouched form field arrives as None or "": keep verification on.
+        return True if value is None or value == "" else value
+
+    @field_validator("mcp_url")
+    @classmethod
+    def validate_mcp_url(cls, value: Optional[str]) -> Optional[str]:
+        value = (value or "").strip()
+        if not value:
+            return None
+        parsed = urlparse(value)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            raise ValueError("MCP Server URL must be a full http(s) URL")
+        return value
 
     @property
     def base_url(self) -> str:
@@ -57,7 +79,13 @@ class GrafanaService(BaseService):
                 else:
                     headers["Authorization"] = f"Bearer {self.integration.auth_key}"
 
-            response = requests.get(test_url, headers=headers, auth=auth, timeout=15)
+            response = requests.get(
+                test_url,
+                headers=headers,
+                auth=auth,
+                timeout=15,
+                verify=self.integration.verify_ssl,
+            )
             if response.status_code == 200:
                 return {"success": True}
             else:
@@ -65,6 +93,15 @@ class GrafanaService(BaseService):
                     "success": False,
                     "error": f"Request failed with status code: {response.status_code}",
                 }
+        except requests.exceptions.SSLError:
+            # SSLError subclasses ConnectionError, so it must be caught first.
+            return {
+                "success": False,
+                "error": (
+                    "SSL certificate verification failed. If this Grafana uses a "
+                    "self-signed or private certificate, set Verify SSL to False."
+                ),
+            }
         except requests.exceptions.ConnectionError:
             return {"success": False, "error": "Connection is unreachable"}
         except Exception as e:
@@ -91,6 +128,31 @@ class GrafanaService(BaseService):
                     "required": True,
                     "help_url": "https://grafana.com/docs/grafana/latest/administration/service-accounts/",
                     "help_url_text": "Create Service Account ↗",
+                },
+                {
+                    "name": "verify_ssl",
+                    "type": "select",
+                    "label": "Verify SSL",
+                    "placeholder": "default: 'True'",
+                    "description": "Set to False only for self-hosted Grafana with a self-signed or private certificate.",
+                    "options": [
+                        {"label": "True", "value": True},
+                        {"label": "False", "value": False},
+                    ],
+                    "required": False,
+                },
+                {
+                    "name": "mcp_url",
+                    "type": "text/url",
+                    "label": "MCP Server URL",
+                    "placeholder": "https://<mcp-grafana-host>/mcp",
+                    "description": (
+                        "Streamable HTTP endpoint of your own Grafana MCP server (mcp-grafana). "
+                        "The Auth Key is sent to this server. Leave blank if you do not use MCP."
+                    ),
+                    "required": False,
+                    "help_url": "https://github.com/grafana/mcp-grafana",
+                    "help_url_text": "Run the Grafana MCP server ↗",
                 },
             ],
         }
@@ -122,6 +184,8 @@ class GrafanaService(BaseService):
             "GRAFANA_URL": self.integration.host_url,
             "GRAFANA_AUTH": self.integration.auth_key,
         }
+        if not self.integration.verify_ssl:
+            creds["GRAFANA_INSECURE_SKIP_VERIFY"] = "true"
         conf_path = "~/.steampipe/config/grafana.spc"
         config = """connection "grafana" {
   plugin = "grafana"
@@ -139,7 +203,6 @@ class GrafanaService(BaseService):
         headers = {}
         if self.integration.auth_key:
             if ":" in self.integration.auth_key:
-                import base64
                 token = base64.b64encode(self.integration.auth_key.encode()).decode()
                 headers["Authorization"] = f"Basic {token}"
             else:
@@ -150,17 +213,25 @@ class GrafanaService(BaseService):
         return RestAPICreds(
             base_url=base_url,
             headers=headers,
+            verify_ssl=self.integration.verify_ssl,
         )
 
     def generate_mcp_creds(self) -> MCPCreds:
-        headers = {}
-        if self.integration.auth_key:
-            if ":" in self.integration.auth_key:
-                import base64
-                token = base64.b64encode(self.integration.auth_key.encode()).decode()
-                headers["Authorization"] = f"Basic {token}"
-            else:
-                headers["Authorization"] = f"Bearer {self.integration.auth_key}"
+        # Grafana Cloud's hosted MCP server (mcp.grafana.com) only accepts a browser
+        # OAuth login, so a stored token works only with a self-run mcp-grafana server.
+        if not self.integration.mcp_url:
+            raise Exception(
+                "Grafana MCP needs the MCP Server URL of your mcp-grafana server. "
+                "Add it to the Grafana integration."
+            )
+        auth_key = self.integration.auth_key or ""
+        if ":" in auth_key:
+            token = base64.b64encode(auth_key.encode()).decode()
+            headers = {"Authorization": f"Basic {token}"}
+        else:
+            headers = {"X-Grafana-Service-Account-Token": auth_key}
         return MCPCreds(
+            url=self.integration.mcp_url,
             headers=headers,
+            ignore_ssl=not self.integration.verify_ssl,
         )

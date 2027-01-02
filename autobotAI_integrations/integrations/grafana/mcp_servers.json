@@ -1,0 +1,16 @@
+{
+    "grafana": {
+        "streamable_http": {
+            "document_link": "https://github.com/grafana/mcp-grafana",
+            "headers": {},
+            "servers": [
+                {
+                    "name": "Grafana All",
+                    "description": "All tools exposed by the configured Grafana MCP server (dashboards, data sources, metric and log queries, alerts, and incidents). Requires the MCP Server URL in the Grafana integration.",
+                    "url": "{base_url}",
+                    "headers": {}
+                }
+            ]
+        }
+    }
+}
